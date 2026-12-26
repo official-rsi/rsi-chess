@@ -55,15 +55,15 @@ struct StateInfo {
     Square epSquare;
 
     // Not copied when making a move (will be recomputed anyhow)
-    Key                key;
-    Bitboard           checkersBB;
-    Bitboard           blockersForKing[COLOR_NB];
-    Bitboard           pinners[COLOR_NB];
-    Bitboard           checkSquares[PIECE_TYPE_NB];
-    Bitboard           threats[PIECE_TYPE_NB];
-    Piece              capturedPiece;
-    int                repetition;
-    std::array<u8, 32> piecePlacement;
+    Key      key;
+    Bitboard checkersBB;
+    Bitboard blockersForKing[COLOR_NB];
+    Bitboard pinners[COLOR_NB];
+    Bitboard checkSquares[PIECE_TYPE_NB];
+    Bitboard threats[PIECE_TYPE_NB];
+    Piece    capturedPiece;
+    Move     move;  // the move that led to this state, unless it was a null move
+    int      repetition;
 };
 
 // This error should be used whenever a position is suspected to be unsupported
@@ -184,6 +184,7 @@ class Position {
     void compute_threats() const;
 
     // Other helpers
+    bool same_placement(int plies, Square s1 = SQ_A1, Square s2 = SQ_A1) const;
     template<bool PutPiece, bool ComputeRay = true, class NoRaysContaining = std::nullptr_t>
     void update_piece_threats(Piece               pc,
                               Square              s,

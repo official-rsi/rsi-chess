@@ -195,14 +195,18 @@ struct ContinuationHistoryBlock {
 struct SharedHistories {
     SharedHistories(usize threadCount) :
         correctionHistory(threadCount),
-        continuationHistoryBlock(make_unique_large_page<ContinuationHistoryBlock>()),
-        pawnHistory(threadCount) {
+        pawnHistory(threadCount),
+        continuationHistoryParts(threadCount > 8 ? threadCount / 2 : 1),
+        continuationHistoryBlocks(
+          make_unique_large_page<ContinuationHistoryBlock[]>(continuationHistoryParts)) {
         assert((threadCount & (threadCount - 1)) == 0 && threadCount != 0);
         sizeMinus1         = correctionHistory.get_size() - 1;
         pawnHistSizeMinus1 = pawnHistory.get_size() - 1;
     }
 
-    auto& continuationHistory() { return continuationHistoryBlock->table; }
+    auto& continuationHistory(usize numaThreadIdx) {
+        return continuationHistoryBlocks[numaThreadIdx & (continuationHistoryParts - 1)].table;
+    }
 
     usize get_size() const { return sizeMinus1 + 1; }
 
@@ -236,9 +240,13 @@ struct SharedHistories {
         return correctionHistory[pos.non_pawn_key(c) & sizeMinus1];
     }
 
-    UnifiedCorrectionHistory               correctionHistory;
-    LargePagePtr<ContinuationHistoryBlock> continuationHistoryBlock;
-    PawnHistory                            pawnHistory;
+    UnifiedCorrectionHistory correctionHistory;
+    PawnHistory              pawnHistory;
+
+    // Threads that write to the same entries slow each other down, so in groups of more than eight
+    // at most two of them share a continuation history
+    const usize                              continuationHistoryParts;
+    LargePagePtr<ContinuationHistoryBlock[]> continuationHistoryBlocks;
 
 
    private:

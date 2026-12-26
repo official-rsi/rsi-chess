@@ -328,7 +328,7 @@ sf_always_inline void store_tile(IndexType j, i16* dest, Tile acc) {
 
 sf_always_inline void increment_index(IndexType& j) { j += Tiling::TileHeight; }
 
-    #if !defined(USE_PAIRED_WIDENING_ADD)
+    #if !defined(USE_PAIRED_WIDENING_ADD) && !defined(USE_EVEN_ODD_WIDENING)
 template<int sign>
 sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile acc, const i8* data) {
     static_assert(sign == +1 || sign == -1);
@@ -345,22 +345,6 @@ sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile ac
         {
             acc[k]     = vsubw_s8(acc[k], vget_low_s8(column[k / 2]));
             acc[k + 1] = vsubw_high_s8(acc[k + 1], column[k / 2]);
-        }
-    }
-        #elif defined(USE_LSX) && !defined(USE_LASX)
-    UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
-    {
-        if constexpr (sign == +1)
-        {
-            const __m128i weight = __lsx_vld(reinterpret_cast<const void*>(&column[k]), 0);
-            acc[k]               = vec_add_16(acc[k], __lsx_vsllwil_h_b(weight, 0));
-            acc[k + 1]           = vec_add_16(acc[k + 1], __lsx_vexth_h_b(weight));
-        }
-        else
-        {
-            const __m128i weight = __lsx_vld(reinterpret_cast<const void*>(&column[k]), 0);
-            acc[k]               = vec_sub_16(acc[k], __lsx_vsllwil_h_b(weight, 0));
-            acc[k + 1]           = vec_sub_16(acc[k + 1], __lsx_vexth_h_b(weight));
         }
     }
         #elif defined(USE_SSE2) && !defined(__wasm__) && !defined(__VSX__)
@@ -474,6 +458,30 @@ sf_always_inline void update_tile(IndexType        j,
     store_tile(j, to, acc);
 }
 
+#elif defined(USE_EVEN_ODD_WIDENING)
+
+// acc += added - removed
+sf_always_inline Tile apply_row_pair(Tile acc, const i8* removed, const i8* added) {
+    UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
+    {
+        const vec_t w0 = vec_load(reinterpret_cast<const vec_t*>(removed) + k / 2);
+        const vec_t w1 = vec_load(reinterpret_cast<const vec_t*>(added) + k / 2);
+        acc[k]         = vec_add_16(acc[k], vec_subw_even(w1, w0));
+        acc[k + 1]     = vec_add_16(acc[k + 1], vec_subw_odd(w1, w0));
+    }
+    return acc;
+}
+
+sf_always_inline Tile apply_single_row(Tile acc, const i8* row, vec_t sign) {
+    UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
+    {
+        const vec_t w = vec_load(reinterpret_cast<const vec_t*>(row) + k / 2);
+        acc[k]        = vec_maddw_even(acc[k], w, sign);
+        acc[k + 1]    = vec_maddw_odd(acc[k + 1], w, sign);
+    }
+    return acc;
+}
+
 #endif
 
 // All changes of accumulators go through this one function: its code is large, and there is
@@ -506,14 +514,29 @@ sf_never_inline void update_accumulator(const i16* from, i16* to, RowLists& list
     for (; j < Dimensions; increment_index(j))
         update_tile<false>(j, from, to, rows, signs, count, offset);
 #else
+    #if defined(USE_EVEN_ODD_WIDENING)
+    // Every row to subtract goes with one to add, what is left over is multiplied by its sign
+    const int   pairs  = std::min(removed, count - removed);
+    const int   single = count - 2 * pairs;
+    const i8**  rest   = rows + (removed > pairs ? pairs : 2 * pairs);
+    const vec_t sign   = vec_set_8(removed > pairs ? -1 : 1);
+    #endif
+
     for (IndexType j = 0; j < Dimensions; increment_index(j))
     {
         Tile acc = load_tile(j, from);
 
+    #if defined(USE_EVEN_ODD_WIDENING)
+        for (int i = 0; i < pairs; ++i)
+            acc = apply_row_pair(acc, rows[i] + j, rows[removed + i] + j);
+        for (int i = 0; i < single; ++i)
+            acc = apply_single_row(acc, rest[i] + j, sign);
+    #else
         for (int i = 0; i < removed; ++i)
             acc = apply_feature_single<-1>(j, acc, rows[i] + j);
         for (int i = removed; i < count; ++i)
             acc = apply_feature_single<+1>(j, acc, rows[i] + j);
+    #endif
 
         store_tile(j, to, acc);
     }

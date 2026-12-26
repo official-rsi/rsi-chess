@@ -64,6 +64,12 @@ namespace Stockfish::Eval::NNUE::SIMD {
     #define USE_PAIRED_WIDENING_ADD
 #endif
 
+// LoongArch adds or subtracts the even or the odd bytes of two vectors as 16-bit numbers with one
+// instruction. So two weight rows need as many as one row whose weights are widened first.
+#if defined(USE_LASX) || defined(USE_LSX)
+    #define USE_EVEN_ODD_WIDENING
+#endif
+
 // If vector instructions are enabled, we update and refresh the
 // accumulator tile by tile such that each tile fits in the CPU's
 // vector registers.
@@ -239,29 +245,16 @@ inline __m256i lasx_packus_32(__m256i a, __m256i b) {
     // Inverse permuted at load time
     #define vec_packus_16(a, b) lasx_packus_16(a, b)
     #define vec_nnz(a) lasx_vec_nnz(a)
-    #define vec_convert_8_16(a) lasx_cvtepi8_epi16(a)
+    #define vec_set_8(a) __lasx_xvreplgr2vr_b(a)
+    #define vec_subw_even(a, b) __lasx_xvsubwev_h_b(a, b)
+    #define vec_subw_odd(a, b) __lasx_xvsubwod_h_b(a, b)
+    #define vec_maddw_even(acc, a, b) __lasx_xvmaddwev_h_b(acc, a, b)
+    #define vec_maddw_odd(acc, a, b) __lasx_xvmaddwod_h_b(acc, a, b)
     #define vec_mulhi_8 __lasx_xvmuh_bu
     #define vec_srli_8 __lasx_xvsrli_b
 
     #define NumRegistersSIMD 24
     #define MaxChunkSize 32
-
-inline __m256i lasx_cvtepi8_epi16(__m128i a) {
-    #if defined(__has_builtin) && __has_builtin(__builtin_lasx_cast_128)
-    return __lasx_vext2xv_h_b(__lasx_cast_128(a));
-    #elif defined(__GNUC__) && !defined(__clang__)
-    __m256i out;
-    __asm__("vext2xv.h.b %u0, %u1" : "=f"(out) : "f"(a));
-    return out;
-    #else
-    i64     lo = (i64) __lsx_vpickve2gr_d(a, 0);
-    i64     hi = (i64) __lsx_vpickve2gr_d(a, 1);
-    __m256i v  = __lasx_xvldi(0);
-    v          = __lasx_xvinsgr2vr_d(v, lo, 0);
-    v          = __lasx_xvinsgr2vr_d(v, hi, 2);
-    return __lasx_xvsllwil_h_b(v, 0);
-    #endif
-}
 
 inline int lasx_vec_nnz(__m256i a) {
     const __m256i cmp = __lasx_xvslt_w(__lasx_xvldi(0), a);
@@ -309,11 +302,11 @@ inline int lsx_vec_nnz(__m128i a) {
 }
     #define vec_nnz(a) lsx_vec_nnz(a)
 
-inline __m128i vec_convert_8_16(u64 x) {
-    __m128i v = __lsx_vldrepl_d(reinterpret_cast<const void*>(&x), 0);
-    return __lsx_vsllwil_h_b(v, 0);
-}
-
+    #define vec_set_8(a) __lsx_vreplgr2vr_b(a)
+    #define vec_subw_even(a, b) __lsx_vsubwev_h_b(a, b)
+    #define vec_subw_odd(a, b) __lsx_vsubwod_h_b(a, b)
+    #define vec_maddw_even(acc, a, b) __lsx_vmaddwev_h_b(acc, a, b)
+    #define vec_maddw_odd(acc, a, b) __lsx_vmaddwod_h_b(acc, a, b)
     #define vec_mulhi_8 __lsx_vmuh_bu
     #define vec_srli_8 __lsx_vsrli_b
 

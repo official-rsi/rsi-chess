@@ -114,6 +114,7 @@ class Position {
     Bitboard checkers() const;
     Bitboard blockers_for_king(Color c) const;
     Bitboard check_squares(PieceType pt) const;
+    void     ensure_check_info() const;
     Bitboard pinners(Color c) const;
 
     // Attacks to/from a given square
@@ -180,7 +181,8 @@ class Position {
     void set_castling_right(Color c, Square rfrom);
     Key  compute_material_key() const;
     void set_state() const;
-    void set_extra_bitboards() const;
+    void clear_extra_bitboards() const;
+    void compute_check_info() const;
     void compute_threats() const;
 
     // Other helpers
@@ -304,11 +306,34 @@ inline Bitboard Position::threats_by(PieceType pt) const {
 
 inline Bitboard Position::checkers() const { return st->checkersBB; }
 
-inline Bitboard Position::blockers_for_king(Color c) const { return st->blockersForKing[c]; }
+// Blockers, pinners and check squares are computed on demand like the threats, since most nodes
+// return before they look at a move. generate() and legal() see to it, so they are there for every
+// move that has been generated or tested. A knight on the king's square always attacks something:
+// an empty set of squares means that they have not been computed yet.
+inline void Position::ensure_check_info() const {
+    if (!st->checkSquares[KNIGHT])
+        compute_check_info();
+}
 
-inline Bitboard Position::pinners(Color c) const { return st->pinners[c]; }
+inline void Position::clear_extra_bitboards() const {
+    st->checkSquares[KNIGHT] = 0;
+    st->threats[ALL_PIECES]  = 0;
+}
 
-inline Bitboard Position::check_squares(PieceType pt) const { return st->checkSquares[pt]; }
+inline Bitboard Position::blockers_for_king(Color c) const {
+    assert(st->checkSquares[KNIGHT]);
+    return st->blockersForKing[c];
+}
+
+inline Bitboard Position::pinners(Color c) const {
+    assert(st->checkSquares[KNIGHT]);
+    return st->pinners[c];
+}
+
+inline Bitboard Position::check_squares(PieceType pt) const {
+    assert(st->checkSquares[KNIGHT]);
+    return st->checkSquares[pt];
+}
 
 inline Key Position::key() const { return adjust_key50(st->key); }
 

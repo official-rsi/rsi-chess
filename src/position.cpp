@@ -838,11 +838,9 @@ bool Position::legal(Move m) const {
 }
 
 
-// Tests whether a legal move gives a check
-bool Position::gives_check(Move m) const {
-
-    assert(m.is_ok());
-    assert(color_of(moved_piece(m)) == sideToMove);
+// The rare cases of gives_check(): moves of a piece that blocks a line to the enemy king,
+// promotions, castling and en passant
+bool Position::gives_special_check(Move m) const {
 
     Square from = m.from_sq();
     Square to   = m.to_sq();

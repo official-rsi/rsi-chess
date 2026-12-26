@@ -70,10 +70,6 @@ class FullThreats {
     static constexpr IndexType MaxActiveDimensions = 256;
     using DiffType                                 = DirtyThreats;
 
-    // Number of a row, Dimensions or more if the threat is no feature
-    static IndexType
-    make_index(Color perspective, Piece attkr, Square from, Square to, Piece attkd, Square ksq);
-
     // List the rows of all active features, as rows to add
     static void list_active_rows(Color                   perspective,
                                  const Position&         pos,

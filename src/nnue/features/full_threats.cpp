@@ -119,12 +119,15 @@ static sf_never_inline IndexType feature_index(Piece  attacker,
          + threat_luts.lut2[type_of(attacker)][from][to];
 }
 
-// The number of a row is the sum of two parts, as the index of a feature is
+// The number of a row is the sum of two parts, as the index of a feature is. Both are stored times
+// four, and bit 1 of the sum tells whether the threat has to be listed. One of two mutual threats is
+// enough: the one downwards or, between White and Black, White's. So the pieces give 0 for never, 1
+// for downwards only and 2 for always, and the squares add 1 if the threat goes downwards.
 struct alignas(64) RowLUTs {
-    // [attacker][attacked][from < to]
-    std::array<std::array<std::array<u32, 2>, PIECE_NB>, PIECE_NB> pieces{};
+    // [attacked][attacker]
+    std::array<u32, PIECE_NB * PIECE_NB> pieces{};
     // [pt][from][to], squares as the side of the attacker sees them
-    std::array<std::array<std::array<u16, SQUARE_NB>, SQUARE_NB>, PIECE_TYPE_NB> squares{};
+    std::array<u16, PIECE_TYPE_NB * SQUARE_NB * SQUARE_NB> squares{};
 };
 
 constexpr RowLUTs row_luts = [] {
@@ -133,13 +136,19 @@ constexpr RowLUTs row_luts = [] {
     for (Piece attacker : AllPieces)
         for (Piece attacked : AllPieces)
         {
+            const Color us     = color_of(attacker);
+            const auto& first  = threat_luts.lut1[attacker ^ (8 * us)][attacked ^ (8 * us)];
+            const bool  mutual = first[0] != first[1];
+            const bool  enemy  = color_of(attacked) != us;
+
+            if (first[0] == FullThreats::Dimensions)
+                continue;
+
+            // 0: never, 1: if it goes downwards, 2: always
+            const int listed = !mutual ? 2 : enemy ? 2 * (us == WHITE) : 1;
+
             // Half of the features of two pieces have the attacker on the files a to d
-            const int   swap  = 8 * color_of(attacker);
-            const auto& first = threat_luts.lut1[attacker ^ swap][attacked ^ swap];
-            for (int up : {0, 1})
-                tables.pieces[attacker][attacked][up] = first[up] == FullThreats::Dimensions
-                                                        ? first[up]
-                                                        : 4 * (first[up] / 2) + color_of(attacker);
+            tables.pieces[attacked * PIECE_NB + attacker] = 4 * (4 * (first[0] / 2) + us) + listed;
         }
 
     for (PieceType pt : {PAWN, KNIGHT, BISHOP, ROOK, QUEEN})
@@ -154,13 +163,29 @@ constexpr RowLUTs row_luts = [] {
             for (int to = SQ_A1; to <= SQ_H8; ++to)
                 if (attacks >> to & 1)
                 {
-                    const int threat             = first + row[to ^ mirror];
-                    tables.squares[pt][from][to] = u16(4 * threat + 2 * (half ^ (threat & 1)));
+                    const int threat = first + row[to ^ mirror];
+                    tables.squares[(pt * SQUARE_NB + from) * SQUARE_NB + to] =
+                      u16(4 * (4 * threat + 2 * (half ^ (threat & 1))) + (from > to));
                 }
         }
 
     return tables;
 }();
+
+// The sum of both parts, for White with her king on the files e to h. The bits of a threat are the
+// indices of the tables, except that the squares have to be turned for a black attacker.
+static u32 row_number(DirtyThreat threat) {
+    static_assert(DirtyThreat::ThreatenedSqOffset == 0 && DirtyThreat::PcSqOffset == 6
+                  && DirtyThreat::PcOffset == 12 && DirtyThreat::ThreatenedPcOffset == 16);
+
+    const u32 raw  = threat.raw();
+    const u32 turn = (raw >> 15 & 1) * (56 << 6 | 56);
+
+    return row_luts.pieces[raw >> 12 & 0xff] + row_luts.squares[(raw ^ turn) & 0x7fff];
+}
+
+// What changes in the bits of a threat if both squares are mirrored for a king on the files a to d
+static u32 mirror_bits(Square ksq) { return OrientTBL[ksq] * (1 << 6 | 1); }
 
 std::vector<u16> FullThreats::features_of_rows() {
     std::vector<u16> features(Dimensions);
@@ -172,8 +197,6 @@ std::vector<u16> FullThreats::features_of_rows() {
             if (map[pt - 1][type_of(attacked) - 1] < 0)
                 continue;
 
-            const int turn = 56 * color_of(attacker);
-
             for (Square from = SQ_A1; from <= SQ_H8; ++from)
             {
                 if (pt == PAWN && (from < SQ_A2 || from > SQ_H7))
@@ -182,9 +205,8 @@ std::vector<u16> FullThreats::features_of_rows() {
                 Bitboard attacks = Attacks::attacks_bb(pt, from, color_of(attacker));
                 while (attacks)
                 {
-                    const Square    to  = pop_lsb(attacks);
-                    const IndexType row = row_luts.pieces[attacker][attacked][0]
-                                        + row_luts.squares[pt][int(from) ^ turn][int(to) ^ turn];
+                    const Square    to      = pop_lsb(attacks);
+                    const IndexType row     = row_number({attacker, attacked, from, to, true}) / 4;
                     const IndexType feature = feature_index(attacker, from, to, attacked);
 
                     // Of two mutual threats one is a feature, the rows of both belong to it
@@ -197,39 +219,29 @@ std::vector<u16> FullThreats::features_of_rows() {
     return features;
 }
 
-sf_always_inline IndexType FullThreats::make_index(
-  Color perspective, Piece attacker, Square from, Square to, Piece attacked, Square ksq) {
-    const int mirror = OrientTBL[ksq];
-    const int turn   = 56 * color_of(attacker);
-    const int f      = int(from) ^ mirror;
-    const int t      = int(to) ^ mirror;
-
-    return (row_luts.pieces[attacker][attacked][f < t]
-            + row_luts.squares[type_of(attacker)][f ^ turn][t ^ turn])
-         ^ perspective;
-}
-
 void FullThreats::list_active_rows(Color                   perspective,
                                    const Position&         pos,
                                    const ThreatWeightType* weights,
                                    RowLists&               lists) {
-    const Square   ksq                = pos.square<KING>(perspective);
+    const u32      mirror             = mirror_bits(pos.square<KING>(perspective));
     const Bitboard occupied           = pos.pieces();
     const Bitboard pawnTargets        = pos.pieces(KNIGHT, ROOK);
     const Bitboard minorSliderTargets = pos.pieces(PAWN, KNIGHT, BISHOP, ROOK);
     const Bitboard queenTargets       = pos.pieces(PAWN, KNIGHT, BISHOP, ROOK, QUEEN);
+
+    const auto push = [&](Piece attacker, Piece attacked, Square from, Square to) {
+        const DirtyThreat threat(attacker, attacked, from, to, true);
+        const u32         number = row_number(threat.raw() ^ mirror);
+        lists.push(RowLists::row(weights, number / 4 ^ perspective), true, number & 2);
+    };
 
     auto process_pawn_attacks = [&](Color c, Direction attkDir) {
         const Bitboard cPawns  = pos.pieces(c, PAWN);
         Bitboard       attacks = shift(cPawns, attkDir) & pawnTargets;
         while (attacks)
         {
-            Square    to       = pop_lsb(attacks);
-            Square    from     = to - attkDir;
-            Piece     attacked = pos.piece_on(to);
-            Piece     attacker = make_piece(c, PAWN);
-            IndexType index    = make_index(perspective, attacker, from, to, attacked, ksq);
-            lists.push(RowLists::row(weights, index), true, index < Dimensions);
+            Square to = pop_lsb(attacks);
+            push(make_piece(c, PAWN), pos.piece_on(to), to - attkDir, to);
         }
     };
 
@@ -252,10 +264,8 @@ void FullThreats::list_active_rows(Color                   perspective,
                 Bitboard attacks = Attacks::attacks_bb(pt, from, occupied) & targets;
                 while (attacks)
                 {
-                    Square    to       = pop_lsb(attacks);
-                    Piece     attacked = pos.piece_on(to);
-                    IndexType index    = make_index(perspective, attacker, from, to, attacked, ksq);
-                    lists.push(RowLists::row(weights, index), true, index < Dimensions);
+                    Square to = pop_lsb(attacks);
+                    push(attacker, pos.piece_on(to), from, to);
                 }
             }
         }
@@ -268,12 +278,13 @@ void FullThreats::list_changed_rows(Color                   perspective,
                                     const ThreatWeightType* weights,
                                     RowLists&               lists,
                                     bool                    takeBack) {
+    const u32 mirror = mirror_bits(ksq);
+
     for (const auto& dirty : diff.list)
     {
-        const IndexType index = make_index(perspective, dirty.pc(), dirty.pc_sq(),
-                                           dirty.threatened_sq(), dirty.threatened_pc(), ksq);
-        lists.push(RowLists::fetched_row(weights, index), dirty.add() != takeBack,
-                   index < Dimensions);
+        const u32 number = row_number(dirty.raw() ^ mirror);
+        lists.push(RowLists::fetched_row(weights, number / 4 ^ perspective),
+                   dirty.add() != takeBack, number & 2);
     }
 }
 

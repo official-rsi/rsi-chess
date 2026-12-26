@@ -158,10 +158,12 @@ struct RowLists {
     // Lists a row to add or to subtract, if it is a valid one. There are no branches, as they
     // would be hard to predict: the row is written to both ends, and one of them moves on or none.
     void push(const i8* row, bool add, bool valid = true) {
+        const usize one = valid & add;
+
         removed[-1] = row;
         *added      = row;
-        removed -= valid & !add;
-        added += valid & add;
+        added += one;
+        removed -= valid - one;
     }
 
     // Lists the threats and pawn pairs of the other side as this one sees them: each is another row
@@ -182,11 +184,7 @@ struct RowLists {
             *added = turned(other.rows[added - rows]);
     }
 
-    // The index can be out of range, so don't form a pointer into the array
-    static const i8* row(const i8* weights, usize index) {
-        return reinterpret_cast<const i8*>(reinterpret_cast<std::uintptr_t>(weights)
-                                           + index * RowSize);
-    }
+    static const i8* row(const i8* weights, usize index) { return weights + index * RowSize; }
 
     // The same, and starts loading the row. The rows are spread over tables that don't fit in the
     // caches, so the hardware prefetcher can't predict where a row starts, but it follows once

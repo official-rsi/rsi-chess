@@ -19,6 +19,8 @@
 #ifndef MOVEPICK_H_INCLUDED
 #define MOVEPICK_H_INCLUDED
 
+#include <array>
+
 #include "history.h"
 #include "misc.h"
 #include "movegen.h"
@@ -62,7 +64,9 @@ class MovePicker {
     void generate_and_score();
     int  score_quiets();
 
-    const PieceToHistory& continuation_history(int pliesAgo) const;
+    const PieceToHistory&     continuation_history(int pliesAgo) const;
+    std::array<const i16*, 6> history_rows(Piece pc) const;
+    void                      prefetch_history_rows() const;
 
     template<int Block>
     void finish_keys(int largest);

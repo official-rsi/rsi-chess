@@ -199,12 +199,52 @@ inline const PieceToHistory& MovePicker::continuation_history(int pliesAgo) cons
     return *(ss - pliesAgo)->continuationHistory;
 }
 
+// The histories that are summed up for the quiet moves of a piece, each one a row of 64 squares
+inline std::array<const i16*, 6> MovePicker::history_rows(Piece pc) const {
+
+    const auto row = [](const auto& entries) {
+        static_assert(sizeof(entries) == sizeof(i16) * SQUARE_NB);
+        return reinterpret_cast<const i16*>(&entries);
+    };
+
+    return {row(sharedHistory->pawn_entry(pos)[pc]), row(continuation_history(1)[pc]),
+            row(continuation_history(2)[pc]),        row(continuation_history(3)[pc]),
+            row(continuation_history(4)[pc]),        row(continuation_history(6)[pc])};
+}
+
+// The scores of the quiet moves need these rows for every type of piece that we have. Often they are
+// not in the first caches, or another thread has written there since, so all of them are requested
+// early. Always inline, because GCC 12 and 13 drop the calls of a function that only prefetches.
+// Not on x86 CPUs without AVX2: on Ivy Bridge every prefetch takes 43 cycles.
+sf_always_inline void MovePicker::prefetch_history_rows() const {
+
+#if !defined(USE_SSE2) || defined(USE_AVX2)
+    const Color us = pos.side_to_move();
+
+    for (PieceType pt = PAWN; pt <= KING; ++pt)
+    {
+        // For a type that we do not have, those of the king once more: this needs no branch
+        const Piece pc = make_piece(us, pos.pieces(us, pt) ? pt : KING);
+
+        for (const i16* row : history_rows(pc))
+        {
+            prefetch(row);
+            prefetch(row + SQUARE_NB / 2);
+        }
+    }
+#endif
+}
+
 // Generates captures or evasions and assigns a numerical value to each, used for ordering.
 // Captures are ordered by Most Valuable Victim (MVV), preferring captures with a good history.
 template<GenType Type>
 sf_never_inline void MovePicker::generate_and_score() {
 
     static_assert(Type == CAPTURES || Type == EVASIONS, "Wrong type");
+
+    // The quiet moves come next, unless a capture is good enough
+    if (Type == CAPTURES && first_stage == GOOD_CAPTURE)
+        prefetch_history_rows();
 
     size = int(generate<Type>(pos, moves) - moves);
 
@@ -254,22 +294,12 @@ int MovePicker::score_quiets() {
 
     const Color us       = pos.side_to_move();
     const auto& mainHist = (*mainHistory)[us];
-    const auto& pawnHist = sharedHistory->pawn_entry(pos);
 
     // Adding the histories up by rows reads every cache line once, and all rows at the same time
     QuietSums sums;
     for (PieceType pt = PAWN; pt <= KING; ++pt)
         if (pos.pieces(us, pt))
-        {
-            const Piece pc  = make_piece(us, pt);
-            const auto  row = [](const auto& entries) {
-                static_assert(sizeof(entries) == sizeof(i16) * SQUARE_NB);
-                return reinterpret_cast<const i16*>(&entries);
-            };
-            sums.set_row(pt, {row(pawnHist[pc]), row(continuation_history(1)[pc]),
-                              row(continuation_history(2)[pc]), row(continuation_history(3)[pc]),
-                              row(continuation_history(4)[pc]), row(continuation_history(6)[pc])});
-        }
+            sums.set_row(pt, history_rows(make_piece(us, pt)));
 
     size = int(generate<QUIETS>(pos, moves) - moves);
 

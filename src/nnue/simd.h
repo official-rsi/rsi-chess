@@ -403,6 +403,22 @@ dotprod_m128_add_dpbusd_epi32(int32x4_t& acc, int8x16_t a, int8x16_t b) {
 
     acc = vdotq_s32(acc, a, b);
 }
+
+// Puts four bytes into the first lane, for a dot product with this lane alone
+[[maybe_unused]] static int8x8_t dotprod_m128_set_lane_32(u32 bytes) {
+
+    int8x8_t lane = vreinterpret_s8_u32(vset_lane_u32(bytes, vdup_n_u32(0), 0));
+    #if defined(__GNUC__)
+    // Clang would load them into all lanes, which costs most CPUs one more operation
+    asm("" : "+w"(lane));
+    #endif
+    return lane;
+}
+
+[[maybe_unused]] static void dotprod_m128_add_lane_epi32(int32x4_t& acc, int8x8_t a, int8x16_t b) {
+
+    acc = vdotq_lane_s32(acc, b, a, 0);
+}
 #endif
 
 #if defined(USE_NEON)

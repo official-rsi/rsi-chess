@@ -139,8 +139,7 @@ class AffineTransformSparseInput {
     #elif defined(USE_NEON_DOTPROD)
         using invec_t  = int8x16_t;
         using outvec_t = int32x4_t;
-        #define vec_set_32(a) vreinterpretq_s8_u32(vdupq_n_u32(a))
-        #define vec_add_dpbusd_32 SIMD::dotprod_m128_add_dpbusd_epi32
+        #define vec_add_dpbusd_32 SIMD::dotprod_m128_add_lane_epi32
     #elif defined(USE_NEON)
         using invec_t  = int8x16_t;
         using outvec_t = int32x4_t;
@@ -163,6 +162,8 @@ class AffineTransformSparseInput {
         #define vec_load_32(a) __lasx_xvldrepl_w(reinterpret_cast<const void*>(a), 0)
     #elif defined(USE_LSX)
         #define vec_load_32(a) __lsx_vldrepl_w(reinterpret_cast<const void*>(a), 0)
+    #elif defined(USE_NEON_DOTPROD)
+        #define vec_load_32(a) SIMD::dotprod_m128_set_lane_32(load_as<u32>(a))
     #else
         #define vec_load_32(a) vec_set_32(load_as<i32>(a))
     #endif
@@ -171,11 +172,11 @@ class AffineTransformSparseInput {
         // If we're using high-latency dot product instructions, split the accumulators
         // into separate dependency chains and merge at the end
         constexpr IndexType NumRegs =
-    #if (defined(USE_VNNI) && defined(USE_AVX512)) || defined(USE_NEON_DOTPROD)
-          // Most NEON impls have late forwarding of the vdotq accumulation,
-          // making the split unnecessary, but Apple silicon does not.
+    #if defined(USE_VNNI) && defined(USE_AVX512)
           3 * NumAccums;
-    #elif defined(USE_AVXVNNI)
+    #elif defined(USE_AVXVNNI) || defined(USE_NEON_DOTPROD)
+          // NEON: most CPUs have late forwarding of the vdotq accumulation, making the
+          // split unnecessary, but Apple silicon does not.
           2 * NumAccums;
     #else
           // We don't split on AVX2/SSSE3 because the dependency chain is the
@@ -299,50 +300,30 @@ class AffineTransformSparseInput {
         #elif defined(USE_NEON_DOTPROD)
             while (bits)
             {
-                const isize i0 = pop_lsb(bits);
-                if (!bits)
-                {
-                    const invec_t in0  = vec_load_32(base_addr + i0 * sizeof(i32));
-                    const auto    col0 = reinterpret_cast<const invec_t*>(
-                      &weights_base[i0 * OutputDimensions * ChunkSize]);
-                    UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
-                        vec_add_dpbusd_32(acc[l], in0, col0[l]);
-                    break;
-                }
-
-                const isize i1 = pop_lsb(bits);
-                if (!bits)
-                {
-                    const invec_t in0  = vec_load_32(base_addr + i0 * sizeof(i32));
-                    const invec_t in1  = vec_load_32(base_addr + i1 * sizeof(i32));
-                    const auto    col0 = reinterpret_cast<const invec_t*>(
-                      &weights_base[i0 * OutputDimensions * ChunkSize]);
-                    const auto col1 = reinterpret_cast<const invec_t*>(
-                      &weights_base[i1 * OutputDimensions * ChunkSize]);
-                    UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
-                    {
-                        vec_add_dpbusd_32(acc[l], in0, col0[l]);
-                        vec_add_dpbusd_32(acc[l + NumAccums], in1, col1[l]);
-                    }
-                    break;
-                }
-
-                const isize   i2   = pop_lsb(bits);
-                const invec_t in0  = vec_load_32(base_addr + i0 * sizeof(i32));
-                const invec_t in1  = vec_load_32(base_addr + i1 * sizeof(i32));
-                const invec_t in2  = vec_load_32(base_addr + i2 * sizeof(i32));
-                const auto    col0 = reinterpret_cast<const invec_t*>(
+                const isize    i0   = pop_lsb(bits);
+                const int8x8_t in0  = vec_load_32(base_addr + i0 * sizeof(i32));
+                const invec_t* col0 = reinterpret_cast<const invec_t*>(
                   &weights_base[i0 * OutputDimensions * ChunkSize]);
-                const auto col1 = reinterpret_cast<const invec_t*>(
-                  &weights_base[i1 * OutputDimensions * ChunkSize]);
-                const auto col2 = reinterpret_cast<const invec_t*>(
-                  &weights_base[i2 * OutputDimensions * ChunkSize]);
+            #if defined(__GNUC__)
+                asm("" : "+r"(col0));  // one address for the whole column, not one for each vector
+            #endif
                 UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
-                {
                     vec_add_dpbusd_32(acc[l], in0, col0[l]);
+
+                // Only asked after the first column has been added. Otherwise GCC 13 keeps two copies
+                // of all accumulators and moves them in every round.
+                if (!bits)
+                    break;
+
+                const isize    i1   = pop_lsb(bits);
+                const int8x8_t in1  = vec_load_32(base_addr + i1 * sizeof(i32));
+                const invec_t* col1 = reinterpret_cast<const invec_t*>(
+                  &weights_base[i1 * OutputDimensions * ChunkSize]);
+            #if defined(__GNUC__)
+                asm("" : "+r"(col1));
+            #endif
+                UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
                     vec_add_dpbusd_32(acc[l + NumAccums], in1, col1[l]);
-                    vec_add_dpbusd_32(acc[l + 2 * NumAccums], in2, col2[l]);
-                }
             }
         #else
             while (bits)
@@ -369,7 +350,7 @@ class AffineTransformSparseInput {
             acc[l] = vec_add_32(acc[l], acc[l + NumAccums]);
         #elif defined(USE_NEON_DOTPROD)
         UNROLLED_FOR (IndexType l = 0; l < NumAccums; ++l)
-            acc[l] = vaddq_s32(vaddq_s32(acc[l], acc[l + NumAccums]), acc[l + 2 * NumAccums]);
+            acc[l] = vaddq_s32(acc[l], acc[l + NumAccums]);
         #endif
     #endif
         outvec_t* outptr = reinterpret_cast<outvec_t*>(output);

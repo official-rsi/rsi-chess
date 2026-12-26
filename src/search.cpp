@@ -1378,8 +1378,13 @@ moves_loop:  // When in check, search starts here
             && is_valid(ttData.value) && !is_decisive(ttData.value) && (ttData.bound & BOUND_LOWER)
             && ttData.depth >= depth - 3 && !is_shuffling(move, ss, pos) && !seekMate)
         {
-            Value singularBeta =
-              ttData.value - (947 * depth + 970 * (ss->ttPv && !PvNode) * depth) / 1024;
+            int singularMargin = (947 * depth + 970 * (ss->ttPv && !PvNode) * depth) / 1024;
+
+            // Smaller if the TT entry is much deeper than this node
+            if (ttData.depth >= depth + 2)
+                singularMargin = singularMargin * 9 / 11;
+
+            Value singularBeta  = ttData.value - singularMargin;
             Depth singularDepth = (newDepth - 1) / 2;
 
             // This search sets ttPv of the node anew, and the node goes on with that value

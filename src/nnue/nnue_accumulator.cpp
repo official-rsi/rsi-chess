@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <initializer_list>
 #include <new>
 
 #include "../bitboard.h"
@@ -38,13 +39,57 @@ using namespace SIMD;
 
 namespace {
 
+// Whether the second of two moves takes the piece that was moved by the first. All that came with
+// this piece on its new square goes with it again, up to a third of the rows of both updates, so
+// they are made as one. The accumulator in between is seldom needed later on, and is made then.
+bool taken_at_once(const Dirties& first, const Dirties& second) {
+    return first.dirtyPiece.to != SQ_NONE
+        && first.dirtyPiece.to == second.dirtyPiece.remove_sq
+        // There has to be room for the threats of both. The list has 96 entries, but the last 16
+        // are for vector stores.
+        && first.dirtyThreats.list.size() + second.dirtyThreats.list.size() <= 80;
+}
+
+// What two such moves change together
+struct TwoMoves {
+    Dirties    changes;
+    DirtyPiece secondPiece;
+
+    TwoMoves(const Dirties& first, const Dirties& second) :
+        secondPiece(second.dirtyPiece) {
+        const Piece  pc = first.dirtyPiece.pc;
+        const Square sq = first.dirtyPiece.to;
+
+        changes.dirtyPiece    = first.dirtyPiece;
+        changes.dirtyPiece.to = SQ_NONE;
+        secondPiece.remove_sq = SQ_NONE;
+
+        // Neither the threats of the taken piece nor those against it. There are no branches, as they
+        // would be hard to predict.
+        for (const auto* threats : {&first.dirtyThreats, &second.dirtyThreats})
+            for (const DirtyThreat& t : threats->list)
+            {
+                const int attacker = (t.pc() ^ pc) | (int(t.pc_sq()) ^ int(sq));
+                const int attacked = (t.threatened_pc() ^ pc) | (int(t.threatened_sq()) ^ int(sq));
+                changes.dirtyThreats.list.push_back_if(t, (attacker != 0) & (attacked != 0));
+            }
+
+        for (Color c : {WHITE, BLACK})
+        {
+            changes.dirtyPawnPairs.before[c] = first.dirtyPawnPairs.before[c];
+            changes.dirtyPawnPairs.after[c]  = second.dirtyPawnPairs.after[c];
+        }
+    }
+};
+
 template<bool Forward>
 void update_accumulator_incremental(Color                     perspective,
                                     const FeatureTransformer& featureTransformer,
                                     const Square              ksq,
                                     int                       psqBlock,
                                     AccumulatorState&         target_state,
-                                    const AccumulatorState&   computed);
+                                    const AccumulatorState&   computed,
+                                    const TwoMoves*           two = nullptr);
 
 void update_accumulator_incremental_both(const FeatureTransformer& featureTransformer,
                                          Square                    white_ksq,
@@ -52,7 +97,25 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
                                          int                       whiteBlock,
                                          int                       blackBlock,
                                          AccumulatorState&         target_state,
-                                         const AccumulatorState&   computed);
+                                         const AccumulatorState&   computed,
+                                         const TwoMoves*           two = nullptr);
+
+void update_accumulator_by_two(Color                     perspective,
+                               const FeatureTransformer& featureTransformer,
+                               const Square              ksq,
+                               int                       psqBlock,
+                               AccumulatorState&         target_state,
+                               const AccumulatorState&   between,
+                               const AccumulatorState&   computed);
+
+void update_accumulator_by_two_both(const FeatureTransformer& featureTransformer,
+                                    Square                    white_ksq,
+                                    Square                    black_ksq,
+                                    int                       whiteBlock,
+                                    int                       blackBlock,
+                                    AccumulatorState&         target_state,
+                                    const AccumulatorState&   between,
+                                    const AccumulatorState&   computed);
 
 void update_accumulator_refresh_cache(Color                     perspective,
                                       const FeatureTransformer& featureTransformer,
@@ -177,8 +240,16 @@ void AccumulatorStack::forward_update_incremental(Color                     pers
     assert(accumulators[begin].computed[perspective]);
 
     for (usize next = begin + 1; next < end; next++)
-        update_accumulator_incremental<true>(perspective, featureTransformer, ksq, psqBlock,
-                                             accumulators[next], accumulators[next - 1]);
+        if (next + 1 < end && taken_at_once(accumulators[next], accumulators[next + 1]))
+        {
+            update_accumulator_by_two(perspective, featureTransformer, ksq, psqBlock,
+                                      accumulators[next + 1], accumulators[next],
+                                      accumulators[next - 1]);
+            next++;
+        }
+        else
+            update_accumulator_incremental<true>(perspective, featureTransformer, ksq, psqBlock,
+                                                 accumulators[next], accumulators[next - 1]);
 }
 
 void AccumulatorStack::backward_update_incremental(Color                     perspective,
@@ -225,8 +296,17 @@ void AccumulatorStack::forward_update_incremental_both(const Position&          
                                              accumulators[next], accumulators[next - 1]);
 
     for (usize next = shared_begin + 1; next < size; ++next)
-        update_accumulator_incremental_both(featureTransformer, white_ksq, black_ksq, whiteBlock,
-                                            blackBlock, accumulators[next], accumulators[next - 1]);
+        if (next + 1 < size && taken_at_once(accumulators[next], accumulators[next + 1]))
+        {
+            update_accumulator_by_two_both(featureTransformer, white_ksq, black_ksq, whiteBlock,
+                                           blackBlock, accumulators[next + 1], accumulators[next],
+                                           accumulators[next - 1]);
+            ++next;
+        }
+        else
+            update_accumulator_incremental_both(featureTransformer, white_ksq, black_ksq,
+                                                whiteBlock, blackBlock, accumulators[next],
+                                                accumulators[next - 1]);
 
     assert(latest().computed[WHITE]);
     assert(latest().computed[BLACK]);
@@ -555,18 +635,22 @@ void update_accumulator_incremental(Color                     perspective,
                                     const Square              ksq,
                                     int                       psqBlock,
                                     AccumulatorState&         target_state,
-                                    const AccumulatorState&   computed) {
+                                    const AccumulatorState&   computed,
+                                    const TwoMoves*           two) {
 
     assert(computed.computed[perspective]);
     assert(!target_state.computed[perspective]);
 
-    const Dirties& dirties    = Forward ? target_state : computed;
+    const Dirties& dirties    = two ? two->changes : Forward ? target_state : computed;
     const auto*    psqWeights = featureTransformer.psq_weights(psqBlock);
     const auto*    thrWeights = featureTransformer.threatAndPpWeights.data();
 
     RowLists lists;
     PSQFeatureSet::list_changed_rows(perspective, ksq, dirties.dirtyPiece, psqWeights, lists,
                                      !Forward);
+    if (two)
+        PSQFeatureSet::list_changed_rows(perspective, ksq, two->secondPiece, psqWeights, lists,
+                                         false);
     ThreatFeatureSet::list_changed_rows(perspective, ksq, dirties.dirtyThreats, thrWeights, lists,
                                         !Forward);
     PairFeatureSet::list_changed_rows(perspective, ksq, dirties.dirtyPawnPairs, thrWeights, lists,
@@ -584,24 +668,36 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
                                          int                       whiteBlock,
                                          int                       blackBlock,
                                          AccumulatorState&         target_state,
-                                         const AccumulatorState&   computed) {
+                                         const AccumulatorState&   computed,
+                                         const TwoMoves*           two) {
 
     assert(computed.computed[WHITE]);
     assert(computed.computed[BLACK]);
     assert(!target_state.computed[WHITE]);
     assert(!target_state.computed[BLACK]);
 
-    const auto* thrWeights = featureTransformer.threatAndPpWeights.data();
-    RowLists    white, black;
+    const Dirties& dirties      = two ? two->changes : target_state;
+    const auto*    whiteWeights = featureTransformer.psq_weights(whiteBlock);
+    const auto*    blackWeights = featureTransformer.psq_weights(blackBlock);
+    const auto*    thrWeights   = featureTransformer.threatAndPpWeights.data();
+    RowLists       white, black;
 
-    PSQFeatureSet::list_changed_rows(WHITE, white_ksq, target_state.dirtyPiece,
-                                     featureTransformer.psq_weights(whiteBlock), white, false);
-    PSQFeatureSet::list_changed_rows(BLACK, black_ksq, target_state.dirtyPiece,
-                                     featureTransformer.psq_weights(blackBlock), black, false);
-    ThreatFeatureSet::list_changed_rows_both(white_ksq, black_ksq, target_state.dirtyThreats,
-                                             thrWeights, white, black);
-    PairFeatureSet::list_changed_rows_both(white_ksq, black_ksq, target_state.dirtyPawnPairs,
-                                           thrWeights, white, black);
+    PSQFeatureSet::list_changed_rows(WHITE, white_ksq, dirties.dirtyPiece, whiteWeights, white,
+                                     false);
+    PSQFeatureSet::list_changed_rows(BLACK, black_ksq, dirties.dirtyPiece, blackWeights, black,
+                                     false);
+    if (two)
+    {
+        PSQFeatureSet::list_changed_rows(WHITE, white_ksq, two->secondPiece, whiteWeights, white,
+                                         false);
+        PSQFeatureSet::list_changed_rows(BLACK, black_ksq, two->secondPiece, blackWeights, black,
+                                         false);
+    }
+
+    ThreatFeatureSet::list_changed_rows_both(white_ksq, black_ksq, dirties.dirtyThreats, thrWeights,
+                                             white, black);
+    PairFeatureSet::list_changed_rows_both(white_ksq, black_ksq, dirties.dirtyPawnPairs, thrWeights,
+                                           white, black);
 
     update_accumulator(computed.accumulation[WHITE].data(), target_state.accumulation[WHITE].data(),
                        white);
@@ -610,6 +706,32 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
 
     target_state.computed[WHITE] = true;
     target_state.computed[BLACK] = true;
+}
+
+// Two moves are the rare case. Not inlined, so that the updates of single moves don't pay for it.
+sf_never_inline void update_accumulator_by_two(Color                     perspective,
+                                               const FeatureTransformer& featureTransformer,
+                                               const Square              ksq,
+                                               int                       psqBlock,
+                                               AccumulatorState&         target_state,
+                                               const AccumulatorState&   between,
+                                               const AccumulatorState&   computed) {
+    const TwoMoves two(between, target_state);
+    update_accumulator_incremental<true>(perspective, featureTransformer, ksq, psqBlock,
+                                         target_state, computed, &two);
+}
+
+sf_never_inline void update_accumulator_by_two_both(const FeatureTransformer& featureTransformer,
+                                                    Square                    white_ksq,
+                                                    Square                    black_ksq,
+                                                    int                       whiteBlock,
+                                                    int                       blackBlock,
+                                                    AccumulatorState&         target_state,
+                                                    const AccumulatorState&   between,
+                                                    const AccumulatorState&   computed) {
+    const TwoMoves two(between, target_state);
+    update_accumulator_incremental_both(featureTransformer, white_ksq, black_ksq, whiteBlock,
+                                        blackBlock, target_state, computed, &two);
 }
 
 Bitboard get_changed_pieces(const std::array<Piece, SQUARE_NB>& oldPieces,

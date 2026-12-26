@@ -557,9 +557,9 @@ void Position::set_castling_right(Color c, Square rfrom) {
 }
 
 
-// Sets pinners and where stm can give check. Squares threatened by ~stm are
-// computed lazily by compute_threats().
-void Position::set_extra_bitboards() const {
+// Computes blockers, pinners and where stm can give check. Called on demand
+// by ensure_check_info().
+void Position::compute_check_info() const {
 
     update_slider_blockers(WHITE);
     update_slider_blockers(BLACK);
@@ -573,11 +573,10 @@ void Position::set_extra_bitboards() const {
     st->checkSquares[ROOK]   = rookAttacks;
     st->checkSquares[QUEEN]  = st->checkSquares[BISHOP] | st->checkSquares[ROOK];
     st->checkSquares[KING]   = 0;
-
-    st->threats[ALL_PIECES] = 0;
 }
 
 
+// Computes the squares threatened by ~stm. Called on demand by threats_by().
 void Position::compute_threats() const {
 
     const Bitboard occ  = pieces() ^ pieces(sideToMove, KING);
@@ -612,7 +611,7 @@ void Position::set_state() const {
     st->nonPawnMaterial[WHITE] = st->nonPawnMaterial[BLACK] = VALUE_ZERO;
     st->checkersBB = attackers_to(square<KING>(sideToMove)) & pieces(~sideToMove);
 
-    set_extra_bitboards();
+    clear_extra_bitboards();
 
     for (Bitboard b = pieces(); b;)
     {
@@ -776,6 +775,8 @@ bool Position::legal(Move m) const {
     Square from = m.from_sq();
     Square to   = m.to_sq();
     Piece  pc   = moved_piece(m);
+
+    ensure_check_info();
 
     // Use a slower but simpler function for uncommon cases
     if (m.type_of() != NORMAL)
@@ -1018,6 +1019,8 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
             // If there are no pawns attacking the ep square, ep is not possible.
             if (pawns)
             {
+                assert(previousSt->checkSquares[KNIGHT]);  // see ensure_check_info()
+
                 Square   ksq         = square<KING>(them);
                 Bitboard notBlockers = ~previousSt->blockersForKing[them];
                 bool     noDiscovery = (from & notBlockers) || file_of(from) == file_of(ksq);
@@ -1115,8 +1118,7 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
     // Calculate checkers bitboard (if move gives check)
     st->checkersBB = givesCheck ? attackers_to(square<KING>(them)) & pieces(us) : 0;
 
-    // Update king attacks used for fast check detection
-    set_extra_bitboards();
+    clear_extra_bitboards();
 
     st->piecePlacement = pack_pieces(board);
 
@@ -1575,7 +1577,7 @@ void Position::do_null_move() {
 
     sideToMove = ~sideToMove;
 
-    set_extra_bitboards();
+    clear_extra_bitboards();
 
     st->repetition = 0;
 

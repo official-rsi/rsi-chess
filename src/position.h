@@ -49,9 +49,10 @@ struct StateInfo {
     Key    minorPieceKey;
     Key    nonPawnKey[COLOR_NB];
     Value  nonPawnMaterial[COLOR_NB];
-    int    castlingRights;
+    u64    leftPlacements;  // see may_repeat()
     int    rule50;
     u16    repWindow;
+    u8     castlingRights;
     Square epSquare;
 
     // Not copied when making a move (will be recomputed anyhow)
@@ -184,6 +185,7 @@ class Position {
     void compute_threats() const;
 
     // Other helpers
+    bool may_repeat() const;
     bool same_placement(int plies, Square s1 = SQ_A1, Square s2 = SQ_A1) const;
     template<bool PutPiece, bool ComputeRay = true, class NoRaysContaining = std::nullptr_t>
     void update_piece_threats(Piece               pc,
@@ -201,6 +203,8 @@ class Position {
                      DirtyPiece* const   dp  = nullptr);
     template<bool AfterMove = false>
     Key adjust_key50(Key k) const;
+
+    static constexpr u64 placement_bit(Key nonPawnKey) { return u64(1) << (nonPawnKey >> 58); }
 
     // Data members
     std::array<Piece, SQUARE_NB>        board;
@@ -316,6 +320,14 @@ inline Key Position::key() const { return adjust_key50(st->key); }
 template<bool AfterMove>
 inline Key Position::adjust_key50(Key k) const {
     return st->rule50 < 14 - AfterMove ? k : k ^ make_key((st->rule50 - (14 - AfterMove)) / 8) << 1;
+}
+
+// A position can only repeat, or be one move away from it, if the pieces of the side that has just
+// moved stand as they did before one of its earlier moves. The placements that both sides have left
+// since the last irreversible move are kept as a set with one bit for each, so this test has no
+// false negatives, and it is nearly always enough.
+inline bool Position::may_repeat() const {
+    return st->leftPlacements & placement_bit(st->nonPawnKey[~sideToMove]);
 }
 
 inline Key Position::pawn_key() const { return st->pawnKey ^ sideToMove; }

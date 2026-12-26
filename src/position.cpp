@@ -908,6 +908,9 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
     assert(captured == NO_PIECE || color_of(captured) == (m.type_of() != CASTLING ? them : us));
     assert(type_of(captured) != KING);
 
+    // The moving side leaves this placement of its pieces
+    st->leftPlacements |= placement_bit(st->nonPawnKey[us]);
+
     if (m.type_of() == CASTLING)
     {
         assert(pc == make_piece(us, KING));
@@ -961,8 +964,9 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
           Zobrist::material(captured, pieceCount[captured] - (m.type_of() != EN_PASSANT));
 
         // Reset rule 50 counter
-        st->rule50    = 0;
-        st->repWindow = 0;
+        st->rule50         = 0;
+        st->repWindow      = 0;
+        st->leftPlacements = 0;
     }
     else
         dp.remove_sq = SQ_NONE;
@@ -1040,8 +1044,9 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
         st->pawnKey ^= Zobrist::psq[pc][from] ^ Zobrist::psq[pc][to];
 
         // Reset rule 50 draw counter
-        st->rule50    = 0;
-        st->repWindow = 0;
+        st->rule50         = 0;
+        st->repWindow      = 0;
+        st->leftPlacements = 0;
     }
 
     else
@@ -1101,15 +1106,16 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
     // occurrence of the same position, negative in the 3-fold case, or zero
     // if the position was not repeated.
     st->repetition = 0;
-    for (int i = 4; i <= st->repWindow; i += 2)
-    {
-        StateInfo* stp = &stateInfos[(stateIdx - i) & (MAX_HIST - 1)];
-        if (stp->key == st->key && same_placement(i))
+    if (may_repeat())
+        for (int i = 4; i <= st->repWindow; i += 2)
         {
-            st->repetition = stp->repetition ? -i : i;
-            break;
+            StateInfo* stp = &stateInfos[(stateIdx - i) & (MAX_HIST - 1)];
+            if (stp->key == st->key && same_placement(i))
+            {
+                st->repetition = stp->repetition ? -i : i;
+                break;
+            }
         }
-    }
 
     assert(pos_is_ok());
 
@@ -1544,7 +1550,8 @@ void Position::do_null_move() {
 
     st->key ^= Zobrist::side;
 
-    st->repWindow = 0;
+    st->repWindow      = 0;
+    st->leftPlacements = 0;
 
     st->capturedPiece = NO_PIECE;
 
@@ -1732,6 +1739,10 @@ bool Position::same_placement(int plies, Square s1, Square s2) const {
 // Tests if the position has a move which draws by repetition.
 // This function accurately matches the outcome of is_draw() over all legal moves.
 bool Position::upcoming_repetition(int ply) const {
+
+    if (!may_repeat())
+        return false;
+
     Key originalKey = st->key;
     Key other       = originalKey ^ stateInfos[(stateIdx - 1) & (MAX_HIST - 1)].key ^ Zobrist::side;
 

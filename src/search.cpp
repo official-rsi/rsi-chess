@@ -1486,6 +1486,10 @@ moves_loop:  // When in check, search starts here
             if (!capture && alpha != -VALUE_INFINITE && !is_decisive(alpha))
                 r += 3 * std::clamp(alpha - eval, -64, 96);
 
+            // Decrease reduction if the TT entry holds a lower bound
+            if (ttData.bound == BOUND_LOWER)
+                r -= 700;
+
             // Scale up reductions for expected ALL nodes
             if (allNode)
                 r += r * 268 / (256 * depth + 286);

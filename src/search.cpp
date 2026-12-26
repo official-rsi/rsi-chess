@@ -939,7 +939,7 @@ Value Search::Worker::search(
     ss->singular         = false;
     ttData.move          = rootNode ? rootMoves[pvIdx].pv[0] : ttData.move;
     ttData.value         = value_from_tt(ttData.value, ss->ply, pos.rule50_count());
-    ss->ttPv             = excludedMove ? ss->ttPv : PvNode || ttData.is_pv;
+    ss->ttPv             = PvNode || ttData.is_pv;
     const bool ttCapture = ttData.move && pos.capture_stage(ttData.move);
 
     // Step 5. Static evaluation of the position
@@ -1382,6 +1382,7 @@ moves_loop:  // When in check, search starts here
               ttData.value - (947 * depth + 970 * (ss->ttPv && !PvNode) * depth) / 1024;
             Depth singularDepth = newDepth / 2;
 
+            // This search sets ttPv of the node anew, and the node goes on with that value
             ss->excludedMove = move;
             value = search<NonPV>(pos, ss, singularBeta - 1, singularBeta, singularDepth, cutNode);
             ss->excludedMove = Move::none();

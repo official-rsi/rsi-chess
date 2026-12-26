@@ -125,6 +125,7 @@ struct Stack {
     int                       statScore;
     int                       moveCount;
     bool                      inCheck;
+    bool                      singular;
     bool                      ttPv;
     bool                      ttHit;
     bool                      followPV;

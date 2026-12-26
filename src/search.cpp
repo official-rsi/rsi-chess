@@ -936,6 +936,7 @@ Value Search::Worker::search(
     assert(ttHit || (ttData.move == Move::none() && ttData.value == VALUE_NONE));
 
     ss->ttHit            = ttHit;
+    ss->singular         = false;
     ttData.move          = rootNode ? rootMoves[pvIdx].pv[0] : ttData.move;
     ttData.value         = value_from_tt(ttData.value, ss->ply, pos.rule50_count());
     ss->ttPv             = excludedMove ? ss->ttPv : PvNode || ttData.is_pv;
@@ -1270,6 +1271,7 @@ moves_loop:  // When in check, search starts here
         if (PvNode)
             (ss + 1)->pv = nullptr;
 
+        ss->singular           = false;
         extension              = 0;
         const bool  capture    = pos.capture_stage(move);
         const bool  givesCheck = pos.gives_check(move);
@@ -1392,8 +1394,10 @@ moves_loop:  // When in check, search starts here
                 int tripleMargin = 70 + 267 * PvNode - 198 * !ttCapture + 79 * ss->ttPv - corrValAdj
                                  - (ss->ply > rootDepth) * 42;
 
-                extension =
-                  1 + (value < singularBeta - doubleMargin) + (value < singularBeta - tripleMargin);
+                // One more ply if the move before was singular, too
+                extension = 1 + (value < singularBeta - doubleMargin)
+                          + (value < singularBeta - tripleMargin) + (ss - 1)->singular;
+                ss->singular = true;
 
                 depth++;
             }

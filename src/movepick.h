@@ -52,13 +52,19 @@ class MovePicker {
                int);
     MovePicker(const Position&, Move, int, const CapturePieceToHistory*);
     Move next_move();
-    void skip_quiet_moves();
+    void skip_quiet_moves() { skipQuiets = true; }
 
    private:
+    template<GenType T>
+    void generate_and_score();
+
+    template<int Block>
+    void finish_keys(int largest);
+    template<int Block>
+    Move pick_best();
     template<typename Pred>
     Move select(Pred);
-    template<GenType T>
-    ExtMove* generate_and_score();
+    Move next_quiet(bool good);
 
     const Position&              pos;
     const ButterflyHistory*      mainHistory;
@@ -67,14 +73,27 @@ class MovePicker {
     const PieceToHistory**       continuationHistory;
     const SharedHistories*       sharedHistory;
     Move                         ttMove;
-    ExtMove *                    cur, *endCur, *endBadCaptures, *endBadMoves;
     Stages                       stage;
     Stages                       first_stage;
     int                          threshold;
     Depth                        depth;
     int                          ply;
     bool                         skipQuiets = false;
-    ExtMove                      moves[MAX_MOVES];
+
+    // The list of generated moves is not sorted. Every move has a key, and the next one to pick
+    // is the one with the largest key below that of the last one. The keys are read in blocks.
+    // Nearly always the first one holds the whole list, so that no branch depends on its length.
+    static constexpr int CaptureBlock = 16;
+    static constexpr int QuietBlock   = 48;
+
+    int  size;     // number of moves in the list
+    int  nextKey;  // the key of the best move that has not been picked yet
+    int  keys[MAX_MOVES + QuietBlock];
+    Move moves[MAX_MOVES];
+
+    int  unordered = -1, nextUnordered = 0;  // the last quiet moves of the list, see next_quiet()
+    int  badCaptureCount = 0, nextBadCapture = 0;
+    Move badCaptures[MAX_MOVES];
 };
 
 }  // namespace Stockfish

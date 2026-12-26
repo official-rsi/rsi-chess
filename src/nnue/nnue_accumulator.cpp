@@ -328,22 +328,6 @@ sf_always_inline void store_tile(IndexType j, i16* dest, Tile acc) {
 
 sf_always_inline void increment_index(IndexType& j) { j += Tiling::TileHeight; }
 
-// The tile loops below walk all changed weight rows together, one tile at a time,
-// and the hardware prefetcher doesn't keep up with that many rows. Prefetch the
-// next tile of a row while its current tile is being added. On a row's last tile
-// this hits the next row, which is harmless since prefetches never fault. Rows of
-// only two tiles (AVX-512) get no lead time from this and are faster without it,
-// and so are AMD Zen 1/2, which only get builds without pext.
-    #if defined(USE_PEXT)
-sf_always_inline void prefetch_next_tile(const i8* data) {
-    if constexpr (Dimensions / Tiling::TileHeight > 2)
-        for (IndexType k = 0; k < Tiling::TileHeight; k += CacheLineSize)
-            prefetch(data + Tiling::TileHeight + k);
-}
-    #else
-[[maybe_unused]] void prefetch_next_tile(const i8*) {}
-    #endif
-
     #if !defined(USE_PAIRED_WIDENING_ADD)
 template<int sign>
 sf_always_inline Tile apply_feature_single([[maybe_unused]] IndexType j, Tile acc, const i8* data) {
@@ -444,8 +428,6 @@ alignas(CacheLineSize) constexpr auto ZeroRow = [] {
 // unsigned operand, so the weights are stored with an offset of 128.
 sf_always_inline Tile apply_row_pair(Tile acc, const i8* row0, const i8* row1, vec_t signs) {
     static_assert(Tiling::NumRegs % 2 == 0);
-    prefetch_next_tile(row0);
-    prefetch_next_tile(row1);
     UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; k += 2)
     {
         vec_t w0 = vec_load(reinterpret_cast<const vec_t*>(row0) + k / 2);
@@ -458,6 +440,38 @@ sf_always_inline Tile apply_row_pair(Tile acc, const i8* row0, const i8* row1, v
         acc[k + 1] = vec_add_16(acc[k + 1], vec_maddubs_16(vec_unpackhi_8(w0, w1), signs));
     }
     return acc;
+}
+
+// Adds count rows to a tile. The hardware prefetcher doesn't keep up with that many rows, so the
+// next tile of each of them can be requested meanwhile.
+template<bool PrefetchNext>
+sf_always_inline void update_tile(IndexType        j,
+                                  const i16*       from,
+                                  i16*             to,
+                                  const i8* const* rows,
+                                  const i32*       signs,
+                                  int              count,
+                                  vec_t            offset) {
+    Tile acc = load_tile(j, from);
+    UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; ++k)
+        acc[k] = vec_add_16(acc[k], offset);
+
+    usize tile = j;
+    for (int i = 0; i < count; i += 2)
+    {
+        if constexpr (PrefetchNext)
+            for (const i8* row : {rows[i], rows[i + 1]})
+                for (IndexType k = 0; k < Tiling::TileHeight; k += CacheLineSize)
+                    prefetch(row + j + Tiling::TileHeight + k);
+
+    #if defined(__GNUC__)
+        // Or GCC keeps the address of every vector of the tile in a register of its own
+        asm("" : "+r"(tile));
+    #endif
+        acc = apply_row_pair(acc, rows[i] + tile, rows[i + 1] + tile, vec_broadcast_32(signs[i]));
+    }
+
+    store_tile(j, to, acc);
 }
 
 #endif
@@ -480,27 +494,30 @@ sf_never_inline void update_accumulator(const i16* from, i16* to, RowLists& list
 
     // Takes back what the offsets of 128 of all rows add up to
     const vec_t offset = vec_set_16(i16(128 * (2 * removed - count)));
-#endif
 
+    // Behind the last tile lies another row, and lines of it in the cache would only be in the way.
+    // Rows of only two tiles (AVX-512) get no lead time from prefetches and are faster without.
+    IndexType j = 0;
+    #if defined(USE_AVX2)
+    if constexpr (Dimensions / Tiling::TileHeight > 2)
+        for (; j < Dimensions - Tiling::TileHeight; increment_index(j))
+            update_tile<true>(j, from, to, rows, signs, count, offset);
+    #endif
+    for (; j < Dimensions; increment_index(j))
+        update_tile<false>(j, from, to, rows, signs, count, offset);
+#else
     for (IndexType j = 0; j < Dimensions; increment_index(j))
     {
         Tile acc = load_tile(j, from);
 
-#if defined(USE_PAIRED_WIDENING_ADD)
-        UNROLLED_FOR (IndexType k = 0; k < Tiling::NumRegs; ++k)
-            acc[k] = vec_add_16(acc[k], offset);
-
-        for (int i = 0; i < count; i += 2)
-            acc = apply_row_pair(acc, rows[i] + j, rows[i + 1] + j, vec_broadcast_32(signs[i]));
-#else
         for (int i = 0; i < removed; ++i)
             acc = apply_feature_single<-1>(j, acc, rows[i] + j);
         for (int i = removed; i < count; ++i)
             acc = apply_feature_single<+1>(j, acc, rows[i] + j);
-#endif
 
         store_tile(j, to, acc);
     }
+#endif
 }
 
 // acc += added - removed

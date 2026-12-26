@@ -172,10 +172,16 @@ struct RowLists {
 
     // The same, and starts loading the row. The rows are spread over tables that don't fit in the
     // caches, so the hardware prefetcher can't predict where a row starts, but it follows once
-    // the first lines are requested.
+    // the first lines are requested. An update walks all of its rows side by side, so these lines
+    // are what it waits for. With AVX2 two of them are faster than four.
     static const i8* fetched_row(const i8* weights, usize index) {
+#if defined(USE_AVX2)
+        constexpr usize FetchedLines = 2;
+#else
+        constexpr usize FetchedLines = 4;
+#endif
         const i8* r = row(weights, index);
-        for (usize line = 0; line < 4; ++line)
+        for (usize line = 0; line < FetchedLines; ++line)
             prefetch(r + line * CacheLineSize);
         return r;
     }

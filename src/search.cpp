@@ -1431,9 +1431,9 @@ moves_loop:  // When in check, search starts here
             // ttMove in favor of other moves based on some conditions:
 
             // If the ttMove is assumed to fail high over current beta or
-            // if we are on a cutNode
+            // if we are on a cutNode, and one ply more if both are true
             else if (ttData.value >= beta || cutNode)
-                extension = -3;
+                extension = -3 - (cutNode && ttData.value >= beta);
         }
 
         u64 nodeCount = rootNode ? u64(nodes) : 0;

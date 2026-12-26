@@ -382,7 +382,11 @@ class Worker {
 
     usize              pvIdx, pvLast;
     RelaxedAtomic<u64> nodes, tbHits, bestMoveChanges;
-    int                selDepth, nmpMinPly;
+
+    // First root move as it stands, also in the middle of an iteration: the clock counts the threads
+    RelaxedAtomic<Move> bestMoveNow;
+
+    int selDepth, nmpMinPly;
 
     Position  rootPos;
     RootMoves rootMoves;

@@ -735,6 +735,22 @@ class NumaConfig {
         return str;
     }
 
+    // The node of the processor the calling thread runs on right now, or "otherwise" if unknown.
+    NumaIndex current_node(NumaIndex otherwise) const {
+        CpuIndex cpu = CpuIndex(-1);
+
+#if defined(__linux__) && !defined(__ANDROID__)
+        cpu = CpuIndex(sched_getcpu());
+#elif defined(_WIN64)
+        PROCESSOR_NUMBER processor;
+        GetCurrentProcessorNumberEx(&processor);
+        cpu = CpuIndex(processor.Group) * WIN_PROCESSOR_GROUP_SIZE + processor.Number;
+#endif
+
+        const auto it = nodeByCpu.find(cpu);
+        return it != nodeByCpu.end() ? it->second : otherwise;
+    }
+
     bool suggests_binding_threads(CpuIndex numThreads) const {
         // If we can reasonably determine that the threads cannot be contained
         // by the OS within the first NUMA node then we advise distributing

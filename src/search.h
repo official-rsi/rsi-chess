@@ -334,6 +334,7 @@ class Worker {
     bool is_mainthread() const { return threadIdx == 0; }
 
     void ensure_network_replicated();
+    void follow_cpu();
 
     // Public because they need to be updatable by the stats
     ButterflyHistory mainHistory;
@@ -344,7 +345,10 @@ class Worker {
 
     TTMoveHistory    ttMoveHistory;
     SharedHistories& sharedHistory;
-    ContinuationHistory (&continuationHistory)[2][2];
+
+    // The set for the L3 cache on which the thread runs, for the histories of moves
+    SharedHistories* moveHistories;
+    ContinuationHistory (*continuationHistory)[2][2];
 
    private:
     bool iterative_deepening();
@@ -398,6 +402,9 @@ class Worker {
     std::unique_ptr<SearchManager> manager;
 
     Tablebases::Config tbConfig;
+
+    // The sets of shared histories, by NUMA node or, if the threads are not bound, by L3 caches
+    std::map<NumaIndex, SharedHistories>& sharedHistories;
 
     const OptionsMap&                                        options;
     ThreadPool&                                              threads;

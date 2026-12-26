@@ -190,16 +190,18 @@ struct ContinuationHistoryBlock {
 
 // Set of histories shared between groups of threads. To avoid excessive
 // cross-node data transfer, histories are shared only between threads
-// on a given NUMA node. The passed size must be a power of two to make
+// on a given NUMA node. The passed sizes must be powers of two to make
 // the indexing more efficient.
 struct SharedHistories {
-    SharedHistories(usize threadCount) :
-        correctionHistory(threadCount),
+    SharedHistories(usize threadCount, usize correctingThreadCount) :
+        correctionHistory(correctingThreadCount),
         pawnHistory(threadCount),
         continuationHistoryParts(threadCount > 8 ? threadCount / 2 : 1),
         continuationHistoryBlocks(
           make_unique_large_page<ContinuationHistoryBlock[]>(continuationHistoryParts)) {
         assert((threadCount & (threadCount - 1)) == 0 && threadCount != 0);
+        assert((correctingThreadCount & (correctingThreadCount - 1)) == 0
+               && correctingThreadCount != 0);
         sizeMinus1         = correctionHistory.get_size() - 1;
         pawnHistSizeMinus1 = pawnHistory.get_size() - 1;
     }
@@ -240,8 +242,11 @@ struct SharedHistories {
         return correctionHistory[pos.non_pawn_key(c) & sizeMinus1];
     }
 
+    // For all threads of a NUMA node: the more threads add to it, the better
     UnifiedCorrectionHistory correctionHistory;
-    PawnHistory              pawnHistory;
+
+    // The histories of moves are for the threads on one half of the L3 caches if there are two sets
+    PawnHistory pawnHistory;
 
     // Threads that write to the same entries slow each other down, so in groups of more than eight
     // at most two of them share a continuation history

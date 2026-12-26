@@ -117,51 +117,24 @@ MovePicker::MovePicker(const Position& p, Move ttm, int th, const CapturePieceTo
     stage       = ttm && pos.capture_stage(ttm) && pos.legal(ttm) ? TT : INIT_FIRST_STAGE;
 }
 
-// Generates the moves and assigns a numerical value to each, used for ordering.
-// Captures are ordered by Most Valuable Victim (MVV), preferring captures
-// with a good history. Quiet moves are ordered using the history tables.
+// Generates captures or evasions and assigns a numerical value to each, used for ordering.
+// Captures are ordered by Most Valuable Victim (MVV), preferring captures with a good history.
 template<GenType Type>
 sf_never_inline void MovePicker::generate_and_score() {
 
-    static_assert(Type == CAPTURES || Type == QUIETS || Type == EVASIONS, "Wrong type");
-
-    const Color us = pos.side_to_move();
-
-    [[maybe_unused]] Bitboard threatByLesser[KING + 1];
-    if constexpr (Type == QUIETS)
-    {
-        threatByLesser[PAWN]   = 0;
-        threatByLesser[KNIGHT] = threatByLesser[BISHOP] = pos.threats_by(PAWN);
-        threatByLesser[ROOK] =
-          pos.threats_by(KNIGHT) | pos.threats_by(BISHOP) | threatByLesser[KNIGHT];
-        threatByLesser[QUEEN] = pos.threats_by(ROOK) | threatByLesser[ROOK];
-        threatByLesser[KING]  = 0;
-    }
+    static_assert(Type == CAPTURES || Type == EVASIONS, "Wrong type");
 
     size = int(generate<Type>(pos, moves) - moves);
 
     [[maybe_unused]] const Bitboard threats =
       Type == CAPTURES && size ? pos.threats_by(ALL_PIECES) : 0;
 
-    const auto* mainHist = Type != CAPTURES ? &(*mainHistory)[us] : nullptr;
-    const auto* pawnHist = Type == QUIETS ? &sharedHistory->pawn_entry(pos) : nullptr;
-    const auto* ch0      = Type != CAPTURES ? continuationHistory[0] : nullptr;
-    const auto* ch1      = Type == QUIETS ? continuationHistory[1] : nullptr;
-    const auto* ch2      = Type == QUIETS ? continuationHistory[2] : nullptr;
-    const auto* ch3      = Type == QUIETS ? continuationHistory[3] : nullptr;
-    const auto* ch5      = Type == QUIETS ? continuationHistory[5] : nullptr;
-    const auto* lph =
-      Type == QUIETS && ply < LOW_PLY_HISTORY_SIZE ? &(*lowPlyHistory)[ply] : nullptr;
-
     int best = NoKey;
     for (int i = 0; i < size; ++i)
     {
-        const Move      m             = moves[i];
-        const Square    from          = m.from_sq();
-        const Square    to            = m.to_sq();
-        const Piece     pc            = pos.moved_piece(m);
-        const PieceType pt            = type_of(pc);
-        const Piece     capturedPiece = pos.piece_on(to);
+        const Move   m             = moves[i];
+        const Square to            = m.to_sq();
+        const Piece  capturedPiece = pos.piece_on(to);
 
         int value;
 
@@ -169,43 +142,111 @@ sf_never_inline void MovePicker::generate_and_score() {
             value =
               capture_entry(*captureHistory, pos, m, threats) + ScaledPieceValue<7>[capturedPiece];
 
-        else if constexpr (Type == QUIETS)
-        {
-            // histories
-            value = 2 * (*mainHist)[m.raw()];
-            value += 2 * (*pawnHist)[pc][to];
-            value += (*ch0)[pc][to];
-            value += (*ch1)[pc][to];
-            value += (*ch2)[pc][to];
-            value += (*ch3)[pc][to];
-            value += (*ch5)[pc][to];
+        else if (pos.capture_stage(m))
+            value = PieceValue[capturedPiece] + (1 << 20);
 
-            // penalty for moving to a square threatened by a lesser piece
-            // or bonus for escaping an attack by a lesser piece.
-            const int delta = bool(threatByLesser[pt] & from) - bool(threatByLesser[pt] & to);
-            value += ScaledPieceValue<20>[pt] * delta;
-
-            if (lph)
-                value += 8 * (*lph)[m.raw()] / (1 + ply);
-
-            // bonus for checks
-            if ((pos.check_squares(pt) & to) && pos.see_ge(m, -75))
-                value += 16384;
-        }
-
-        else  // Type == EVASIONS
-        {
-            if (pos.capture_stage(m))
-                value = PieceValue[capturedPiece] + (1 << 20);
-            else
-                value = (*mainHist)[m.raw()] + (*ch0)[pc][to];
-        }
+        else
+            value = (*mainHistory)[pos.side_to_move()][m.raw()]
+                  + (*continuationHistory[0])[pos.moved_piece(m)][to];
 
         keys[i] = make_key(value, i);
         best    = std::max(best, keys[i]);
     }
+    finish_keys<CaptureBlock>(best);
+}
 
-    finish_keys<Type == QUIETS ? QuietBlock : CaptureBlock>(best);
+// Generates the quiet moves and scores them with the histories. Returns the largest key.
+int MovePicker::score_quiets() {
+
+    const Color us = pos.side_to_move();
+
+    MoveGroup        groups[MAX_GROUPS];
+    const MoveGroup* end = generate<QUIETS>(pos, groups);
+
+    Bitboard threatByLesser[KING + 1];
+    threatByLesser[PAWN]   = 0;
+    threatByLesser[KNIGHT] = threatByLesser[BISHOP] = pos.threats_by(PAWN);
+    threatByLesser[ROOK] = pos.threats_by(KNIGHT) | pos.threats_by(BISHOP) | threatByLesser[KNIGHT];
+    threatByLesser[QUEEN] = pos.threats_by(ROOK) | threatByLesser[ROOK];
+    threatByLesser[KING]  = 0;
+
+    const auto& mainHist = (*mainHistory)[us];
+
+    // Six tables by [piece][to], all read at the same place
+    const auto* pawnHist = &sharedHistory->pawn_entry(pos)[NO_PIECE][SQ_A1];
+    const auto* ch0      = &(*continuationHistory[0])[NO_PIECE][SQ_A1];
+    const auto* ch1      = &(*continuationHistory[1])[NO_PIECE][SQ_A1];
+    const auto* ch2      = &(*continuationHistory[2])[NO_PIECE][SQ_A1];
+    const auto* ch3      = &(*continuationHistory[3])[NO_PIECE][SQ_A1];
+    const auto* ch5      = &(*continuationHistory[5])[NO_PIECE][SQ_A1];
+
+    int n = 0, best = NoKey;
+
+    for (const MoveGroup* group = groups; group != end; ++group)
+    {
+        const int       start  = n;
+        const PieceType pt     = group->pt;
+        const usize     row    = SQUARE_NB * usize(make_piece(us, pt));
+        const Bitboard  lesser = threatByLesser[pt];
+
+        // bonus for escaping an attack by a lesser piece
+        // and penalty for moving to a square threatened by one
+        const int weight    = ScaledPieceValue<20>[pt];
+        const int escape    = lesser & group->from ? weight : 0;
+        const int threats[] = {escape, escape - weight};
+
+        for (Bitboard b = group->targets; b; ++n)
+        {
+            const usize to   = pop_lsb(b);
+            const usize move = group->first + group->step * to;
+            const usize cell = row + to;
+
+            int value = 2 * mainHist[move];
+            value += 2 * pawnHist[cell];
+            value += ch0[cell];
+            value += ch1[cell];
+            value += ch2[cell];
+            value += ch3[cell];
+            value += ch5[cell];
+            value += threats[lesser >> to & 1];
+
+            moves[n] = Move(u16(move));
+            keys[n]  = make_key(value, n);
+            best     = std::max(best, keys[n]);
+        }
+
+        // Bonus for checks. There are few of them, so they are looked for afterwards: the targets
+        // below its square tell the place of a move.
+        for (Bitboard b = group->targets & pos.check_squares(pt); b;)
+        {
+            const Square to = pop_lsb(b);
+            const int    i  = start + popcount(group->targets & (square_bb(to) - 1));
+
+            if (pos.see_ge(moves[i], -75))
+                best = std::max(best, keys[i] += KeyScale * 16384);
+        }
+    }
+
+    size = n;
+    return best;
+}
+
+template<>
+sf_never_inline void MovePicker::generate_and_score<QUIETS>() {
+
+    int best = score_quiets();
+
+    if (ply < LOW_PLY_HISTORY_SIZE)
+    {
+        best = NoKey;
+        for (int i = 0; i < size; ++i)
+        {
+            keys[i] += KeyScale * (8 * (*lowPlyHistory)[ply][moves[i].raw()] / (1 + ply));
+            best = std::max(best, keys[i]);
+        }
+    }
+
+    finish_keys<QuietBlock>(best);
 }
 
 // To be called when the keys have been written. The largest one is found on the way: to read them

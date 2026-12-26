@@ -35,8 +35,22 @@ enum GenType {
     ALL
 };
 
-template<GenType>
-Move* generate(const Position& pos, Move* moveList);
+// The moves of a piece, or the pushes of all pawns by one square or by two, as a set of target
+// squares. The move to a square is Move(first + step * square).
+struct MoveGroup {
+    Bitboard  targets;
+    isize     first, step;
+    PieceType pt;
+    Square    from;  // of a piece, not used for pawns
+};
+
+// The most groups of quiet moves are 2 of pushes, 8 * 3 underpromotions, 8 of the other pieces and
+// 2 of castling. One place more is needed behind the last one.
+constexpr int MAX_GROUPS = 37;
+
+// Writes a list of moves or, for the quiet ones, of groups of moves
+template<GenType, typename Entry>
+Entry* generate(const Position& pos, Entry* moveList);
 
 // The MoveList struct wraps the generate() function and returns a convenient
 // list of moves. Using MoveList is sometimes preferable to directly calling

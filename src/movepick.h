@@ -57,6 +57,7 @@ class MovePicker {
    private:
     template<GenType T>
     void generate_and_score();
+    int  score_quiets();
 
     template<int Block>
     void finish_keys(int largest);

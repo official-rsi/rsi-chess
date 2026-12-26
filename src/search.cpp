@@ -2034,8 +2034,8 @@ void update_all_stats(const Position& pos,
     CapturePieceToHistory& captureHistory = workerThread.captureHistory;
     const Bitboard         threats        = pos.threats_by(ALL_PIECES);
 
-    int bonus = std::min(133 * depth - 85, 1379) + 378 * (bestMove == ttMove)
-              + 38 * (ss - 1)->statScore / 1024;
+    int bonus = std::min(133 * depth - 85, 1379)
+              + std::max(378 * (bestMove == ttMove) + 38 * (ss - 1)->statScore / 1024, 0);
     int malus = std::min(968 * depth - 235, 2244);
 
     // A best move that came from the back of the order teaches more

@@ -1,0 +1,41 @@
+name: Bench
+run-name: Bench of ${{ inputs.commit }}
+
+# Builds a commit of this repository and prints its bench. Started before a
+# commit is sent to Fishtest or turned into a Stockfish PR.
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full hash of the commit
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: src
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+
+      - name: Networks
+        timeout-minutes: 5
+        run: make net
+
+      - name: Build
+        timeout-minutes: 10
+        run: make -j4 build ARCH=x86-64-avx2
+
+      - name: Bench
+        timeout-minutes: 5
+        run: ./stockfish bench 2>&1 | grep "Nodes searched"

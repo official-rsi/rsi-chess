@@ -314,14 +314,23 @@ Search::Worker::Worker(SharedState&                   sharedState,
     options(sharedState.options),
     threads(sharedState.threads),
     tt(sharedState.tt),
-    network(sharedState.network),
-    refreshTable(network[token]) {
+    networks(sharedState.networks) {
     clear();
 }
 
 void Search::Worker::ensure_network_replicated() {
     // Access once to force lazy initialization, avoiding initialization during search
-    (void) network[numaAccessToken];
+    for (const auto* network : networks)
+        (void) (*network)[numaAccessToken];
+}
+
+// Changes to another network. The accumulators that were computed with the one before are of no use
+// then, unless the first network stands in the place of both.
+void Search::Worker::change_network(int net) {
+    if (networks[net] != networks[currentNet])
+        accumulatorStack.forget();
+
+    currentNet = net;
 }
 
 void Search::Worker::start_searching() {
@@ -832,7 +841,8 @@ void Search::Worker::clear() {
         for (auto& h : to)
             h.fill(5);
 
-    refreshTable.clear(network[numaAccessToken]);
+    for (usize i = 0; i < refreshTables.size(); ++i)
+        refreshTables[i].clear((*networks[i])[numaAccessToken]);
 }
 
 
@@ -1966,7 +1976,11 @@ TimePoint Search::Worker::elapsed() const {
 // Evaluate the current position of the game tree, from the point of view of
 // the side to move.
 Value Search::Worker::evaluate(const Position& pos) {
-    return Eval::evaluate(network[numaAccessToken], pos, accumulatorStack, refreshTable);
+    if (const int net = threads.currentNet.load(std::memory_order_relaxed); net != currentNet)
+        change_network(net);
+
+    return Eval::evaluate((*networks[currentNet])[numaAccessToken], pos, accumulatorStack,
+                          refreshTables[currentNet]);
 }
 
 namespace {
@@ -2170,6 +2184,10 @@ void SearchManager::check_time(Search::Worker& worker) {
 
     TimePoint elapsed = tm.elapsed([&worker]() { return worker.threads.nodes_searched(); });
     TimePoint tick    = worker.limits.startTime + elapsed;
+
+    if (Eval::enough_threads_for_other_nets(worker.threads.size()))
+        if (const int net = Eval::net_at(worker.nodes); net != worker.threads.currentNet)
+            worker.threads.currentNet = net;
 
     if (tick - lastInfoTime >= 1000)
     {

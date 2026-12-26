@@ -32,7 +32,6 @@
 #include "evaluate.h"
 #include "misc.h"
 #include "nnue/network.h"
-#include "nnue/nnue_common.h"
 #include "numa.h"
 #include "perft.h"
 #include "position.h"
@@ -59,8 +58,10 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
     binaryDirectory(path ? CommandLine::get_binary_directory(*path) : std::filesystem::path{}),
     numaContext(NumaConfig::from_system(DefaultNumaPolicy)),
     threads(),
-    networkFile{std::nullopt},
-    network(load_default_network()) {
+    network(load_default_network()),
+    otherNetworks{{{"Second network", {EvalFileDefaultName2, "EvalFile2", std::nullopt}},
+                   {"Third network", {EvalFileDefaultName3, "EvalFile3", std::nullopt}},
+                   {"Fourth network", {EvalFileDefaultName4, "EvalFile4", std::nullopt}}}} {
 
     pos.set(StartFEN, false);
 
@@ -135,8 +136,19 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
     options.add(  //
       "EvalFile", Option(EvalFileDefaultName, [this](const Option& o) {
           load_network(path_from_utf8(std::string(o)));
+          if (Eval::enough_threads_for_other_nets(options["Threads"]))
+              resize_threads();
           return std::nullopt;
       }));
+
+    for (auto& other : otherNetworks)
+        options.add(  //
+          other.file.option, Option(other.file.defaultName.data(), [this, &other](const Option&) {
+              wait_for_search_finished();
+              const auto old = std::move(other.network);  // in use until the threads are new
+              resize_threads();
+              return std::nullopt;
+          }));
 
     resize_threads();
     dirty = false;
@@ -242,7 +254,21 @@ bool Engine::set_numa_config_from_option(const std::string& o) {
 
 void Engine::resize_threads() {
     threads.wait_for_search_finished();
-    threads.set(numaContext.get_numa_config(), {options, threads, tt, sharedHists, network},
+
+    Search::Networks networks;
+    networks.fill(&network);
+
+    if (uses_other_networks())
+        for (usize i = 0; i < otherNetworks.size(); ++i)
+        {
+            if (!otherNetworks[i].network)
+                load_other_network(otherNetworks[i]);
+
+            if (otherNetworks[i].file.current)
+                networks[i + 1] = otherNetworks[i].network.get();
+        }
+
+    threads.set(numaContext.get_numa_config(), {options, threads, tt, sharedHists, networks},
                 updateContext);
 
     // Reallocate the hash with the new threadpool size
@@ -261,59 +287,84 @@ void Engine::set_ponderhit(bool b) { threads.main_manager()->ponder = b; }
 // network related
 
 void Engine::verify_network() const {
-    const auto file = path_from_utf8(std::string(options["EvalFile"]));
-    network->verify(onVerifyNetwork, networkFile, file);
+    const auto verify = [this](const auto& net, const NN::EvalFile& evalFile,
+                               const std::string& name) {
+        net->verify(onVerifyNetwork, evalFile,
+                    path_from_utf8(std::string(options[evalFile.option])));
 
-    auto statuses = network.get_status_and_errors();
-    for (usize i = 0; i < statuses.size(); ++i)
+        auto statuses = net.get_status_and_errors();
+        for (usize i = 0; i < statuses.size(); ++i)
+        {
+            const auto [status, error] = statuses[i];
+            std::string message        = name + " replica " + std::to_string(i + 1) + ": ";
+            if (status == SystemWideSharedConstantAllocationStatus::NoAllocation)
+                message += "No allocation.";
+            else if (status == SystemWideSharedConstantAllocationStatus::LocalMemory)
+                message += "Local memory.";
+            else if (status == SystemWideSharedConstantAllocationStatus::SharedMemory)
+                message += "Shared memory.";
+            else
+                message += "Unknown status.";
+
+            if (error.has_value())
+                message += " " + *error;
+
+            onVerifyNetwork(message);
+        }
+    };
+
+    verify(network, networkFile, "Network");
+
+    if (!uses_other_networks())
+        return;
+
+    for (const auto& other : otherNetworks)
     {
-        const auto [status, error] = statuses[i];
-        std::string message        = "Network replica " + std::to_string(i + 1) + ": ";
-        if (status == SystemWideSharedConstantAllocationStatus::NoAllocation)
-            message += "No allocation.";
-        else if (status == SystemWideSharedConstantAllocationStatus::LocalMemory)
-            message += "Local memory.";
-        else if (status == SystemWideSharedConstantAllocationStatus::SharedMemory)
-            message += "Shared memory.";
+        const std::string defaultName(other.file.defaultName);
+
+        if (other.file.current || std::string(options[other.file.option]) != defaultName)
+            verify(other.network ? *other.network : network, other.file, other.name);
+
+        // Without one of the other default nets the first one stands in its place
         else
-            message += "Unknown status.";
-
-        if (error.has_value())
-            message += " " + *error;
-
-        onVerifyNetwork(message);
+            onVerifyNetwork("WARNING: " + other.name + " " + defaultName
+                            + " not loaded, playing without it");
     }
 }
 
-LazyNumaReplicatedSystemWide<NN::Network> Engine::load_default_network() {
-    // The embedded network is determined by the executable, which the shared memory
-    // is specific to. So the network is shared under its name and the engine version
-    // instead of under a hash of its content. That allows loading it straight into the
-    // shared memory, and not loading it at all if another process shares it already.
-    if (NN::Network::has_embedded())
-    {
-        usize id = hash_string(EvalFileDefaultName);
+// The embedded network is determined by the executable, which the shared memory
+// is specific to. So the network is shared under its name and the engine version
+// instead of under a hash of its content. That allows loading it straight into the
+// shared memory, and not loading it at all if another process shares it already.
+// Without an embedded network of that name the result has no value.
+LazyNumaReplicatedSystemWide<NN::Network> Engine::load_embedded_network(NN::EvalFile& evalFile) {
+    usize id = hash_string(std::string(evalFile.defaultName));
 
-        // Another version at the same path may store the network differently.
-        hash_combine(id, hash_string(engine_version_info()));
+    // Another version at the same path may store the network differently.
+    hash_combine(id, hash_string(engine_version_info()));
 
 #if defined(ARCH)
-        // A universal binary holds several architectures, which store the network differently.
-        hash_combine(id, hash_string(stringify(ARCH)));
+    // A universal binary holds several architectures, which store the network differently.
+    hash_combine(id, hash_string(stringify(ARCH)));
 #endif
 
-        LazyNumaReplicatedSystemWide<NN::Network> embedded(numaContext, id, [](NN::Network& net) {
-            NN::EvalFile file;
-            net.load_internal(file);
-            return file.current.has_value();
-        });
+    LazyNumaReplicatedSystemWide<NN::Network> embedded(
+      numaContext, id, [&evalFile](NN::Network& net) {
+          NN::EvalFile file{evalFile.defaultName, evalFile.option, std::nullopt};
+          net.load_internal(file.defaultName, file);
+          return file.current.has_value();
+      });
 
-        if (embedded.has_value())
-        {
-            networkFile.current = networkFile.defaultName;
+    if (embedded.has_value())
+        evalFile.current = evalFile.defaultName;
+
+    return embedded;
+}
+
+LazyNumaReplicatedSystemWide<NN::Network> Engine::load_default_network() {
+    if (NN::Network::has_embedded())
+        if (auto embedded = load_embedded_network(networkFile); embedded.has_value())
             return embedded;
-        }
-    }
 
     return {numaContext, get_default_network()};
 }
@@ -332,6 +383,40 @@ void Engine::load_network(const std::filesystem::path& file) {
       [this, &file](NN::Network& network_) { network_.load(binaryDirectory, file, networkFile); });
     threads.clear();
     threads.ensure_network_replicated();
+}
+
+// The other networks play together with the default first one, also when that was read from a file.
+// Another one that was chosen with EvalFile plays alone, unless a further option for a network is
+// set, too.
+bool Engine::uses_other_networks() const {
+    bool others = networkFile.current.value_or("").filename() == networkFile.defaultName;
+    for (const auto& other : otherNetworks)
+        others |= std::string(options[other.file.option]) != other.file.defaultName;
+
+    return others && Eval::enough_threads_for_other_nets(options["Threads"]);
+}
+
+// Loads the network into other.network, which stays empty if there is no such network
+void Engine::load_other_network(OtherNetwork& other) {
+    using SharedNetwork = LazyNumaReplicatedSystemWide<NN::Network>;
+
+    const auto file = path_from_utf8(std::string(options[other.file.option]));
+
+    other.file.current.reset();
+    other.network.reset();
+
+    if (file == other.file.defaultName && NN::Network::has_embedded())
+        if (auto embedded = load_embedded_network(other.file); embedded.has_value())
+        {
+            other.network = std::make_unique<SharedNetwork>(std::move(embedded));
+            return;
+        }
+
+    auto network_ = make_unique_large_page<NN::Network>();
+    network_->load(binaryDirectory, file, other.file);
+
+    if (other.file.current)
+        other.network = std::make_unique<SharedNetwork>(numaContext, std::move(network_));
 }
 
 void Engine::save_network(const std::optional<std::filesystem::path>& file) {

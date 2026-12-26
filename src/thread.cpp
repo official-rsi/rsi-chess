@@ -293,6 +293,7 @@ void ThreadPool::start_thinking(const OptionsMap&  options,
     main_manager()->callsCnt               = 0;
 
     increaseDepth = true;
+    currentNet    = 0;
 
     Search::RootMoves rootMoves;
 

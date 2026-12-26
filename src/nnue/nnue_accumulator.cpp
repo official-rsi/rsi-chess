@@ -75,6 +75,12 @@ void AccumulatorStack::reset() noexcept {
     size = 1;
 }
 
+// For another network: nothing is computed any more, but the moves are still there
+void AccumulatorStack::forget() noexcept {
+    for (auto& st : accumulators)
+        st.computed.fill(false);
+}
+
 Dirties& AccumulatorStack::push(const Position& pos) noexcept {
     assert(size < MaxSize);
     auto& st = accumulators[size];

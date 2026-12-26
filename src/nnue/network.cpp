@@ -23,6 +23,7 @@
 #include <iostream>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 #include <filesystem>
 
@@ -60,6 +61,24 @@ const unsigned char gEmbeddedNNUEData[1] = {0x0};
 const unsigned int  gEmbeddedNNUESize    = 1;
 #endif
 
+// The other networks have the same variables with the names NNUE2 to NNUE4. Programs that do not
+// embed them look for the files. Universal binaries are among these, as they have to stay smaller
+// than 150 MB (see scripts/check_universal.sh), and so are all programs for Macs: the universal one
+// is made of the usual build for Apple silicon, and the linker crashes with four networks for Intel.
+#if !defined(UNIVERSAL_BINARY) && !defined(_MSC_VER) && !defined(NNUE_EMBEDDING_OFF) \
+  && !defined(__APPLE__)
+INCBIN(EmbeddedNNUE2, EvalFileDefaultName2);
+INCBIN(EmbeddedNNUE3, EvalFileDefaultName3);
+INCBIN(EmbeddedNNUE4, EvalFileDefaultName4);
+#else
+const unsigned char gEmbeddedNNUE2Data[1] = {0x0};
+const unsigned int  gEmbeddedNNUE2Size    = 1;
+const unsigned char gEmbeddedNNUE3Data[1] = {0x0};
+const unsigned int  gEmbeddedNNUE3Size    = 1;
+const unsigned char gEmbeddedNNUE4Data[1] = {0x0};
+const unsigned int  gEmbeddedNNUE4Size    = 1;
+#endif
+
 
 namespace Stockfish::Eval::NNUE {
 
@@ -83,7 +102,7 @@ bool read_parameters(std::istream& stream, T& reference) {
 void Network::export_embedded(const std::optional<fs::path>& filename) {
     if (has_embedded() && gEmbeddedNNUESize)
     {
-        const auto    actualFilename = filename.value_or(EvalFile::defaultName);
+        const auto    actualFilename = filename.value_or(EvalFileDefaultName);
         std::ofstream stream(actualFilename, std::ios::binary);
         stream.write(reinterpret_cast<const char*>(gEmbeddedNNUEData),
                      std::streamsize(gEmbeddedNNUESize));
@@ -109,8 +128,8 @@ void Network::load(const fs::path& rootDirectory, fs::path evalfilePath, EvalFil
     if (evalfilePath.empty())
         evalfilePath = evalFile.defaultName;
 
-    if (evalFile.current != evalfilePath && evalfilePath == evalFile.defaultName)
-        load_internal(evalFile);
+    if (evalFile.current != evalfilePath)
+        load_internal(evalfilePath, evalFile);
 
     for (const auto& directory : dirs)
         if (evalFile.current != evalfilePath)
@@ -171,7 +190,8 @@ void Network::verify(const std::function<void(std::string_view)>& f,
               "Network evaluation parameters compatible with the engine must be available.";
             std::string msg2 =
               "The network file " + evalfilePath.string() + " was not loaded successfully.";
-            std::string msg3 = "The UCI option EvalFile might need to specify the full path, "
+            std::string msg3 = "The UCI option " + evalFile.option
+                             + " might need to specify the full path, "
                                "including the directory name, to the network file.";
             std::string msg4 = "The default net can be downloaded from: "
                                "https://tests.stockfishchess.org/api/nn/"
@@ -237,7 +257,8 @@ void Network::load_external(const fs::path& dir, const fs::path& evalfilePath, E
 }
 
 
-void Network::load_internal(EvalFile& evalFile) {
+// Loads one of the embedded networks if evalfilePath is the name of one
+void Network::load_internal(const fs::path& evalfilePath, EvalFile& evalFile) {
     // C++ way to prepare a buffer for a memory stream
     class MemoryBuffer: public std::basic_streambuf<char> {
        public:
@@ -252,13 +273,23 @@ void Network::load_internal(EvalFile& evalFile) {
         return;
 #endif
 
-    MemoryBuffer buffer(const_cast<char*>(reinterpret_cast<const char*>(gEmbeddedNNUEData)),
-                        usize(gEmbeddedNNUESize));
+    const std::tuple<const char*, const unsigned char*, unsigned int> embedded[] = {
+      {EvalFileDefaultName, gEmbeddedNNUEData, gEmbeddedNNUESize},
+      {EvalFileDefaultName2, gEmbeddedNNUE2Data, gEmbeddedNNUE2Size},
+      {EvalFileDefaultName3, gEmbeddedNNUE3Data, gEmbeddedNNUE3Size},
+      {EvalFileDefaultName4, gEmbeddedNNUE4Data, gEmbeddedNNUE4Size}};
 
-    std::istream stream(&buffer);
+    for (const auto& [name, data, size] : embedded)
+        if (evalfilePath == name)
+        {
+            MemoryBuffer buffer(const_cast<char*>(reinterpret_cast<const char*>(data)),
+                                usize(size));
+            std::istream stream(&buffer);
 
-    if (load(stream))
-        evalFile.current = evalFile.defaultName;
+            if (load(stream))
+                evalFile.current = evalfilePath;
+            return;
+        }
 }
 
 

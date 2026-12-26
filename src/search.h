@@ -375,6 +375,8 @@ class Worker {
     }
 
     TimePoint elapsed() const;
+    bool      aborted() const;
+    void      look_for_better_move();
 
     Value evaluate(const Position&);
 
@@ -390,6 +392,23 @@ class Worker {
     bool      seekMate = false;
 
     PVMoves lastIterationIdxPV;
+
+    // PV nodes above the current one whose first move this thread is still searching, from the root
+    // on. Each is entered just before the PV search of that move and taken out just after it. If
+    // another thread has proved a better move for one of them, restartPly is set to its ply: all
+    // searches below it end at once, and the node begins anew with the better move. Used from four
+    // threads on.
+    struct OpenNode {
+        Key   key;
+        Value alpha;
+        Depth depth;
+        Move  move;
+        int   ply;
+    };
+    OpenNode openNodes[MAX_PLY];
+    int      openCount = 0, restartPly = 0;
+    bool     restarted = false;
+    u64      nextLook  = 0;
 
     usize                     threadIdx, numaThreadIdx, numaTotal;
     NumaReplicatedAccessToken numaAccessToken;

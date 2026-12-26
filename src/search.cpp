@@ -1102,7 +1102,10 @@ Value Search::Worker::search(
             && (ss - 1)->currentMove.type_of() != PROMOTION)
             sharedHistory.pawn_entry(pos)[pos.piece_on(prevSq)][prevSq] << evalDiff * 14;
     }
-
+    // The capture history learns from it, too. A capture is made to win material, so a rise of less
+    // than 60 counts against it.
+    else if ((ss - 1)->currentMove.is_ok() && !(ss - 1)->inCheck && priorCapture && !excludedMove)
+        *(ss - 1)->captureEntry << std::clamp(-staticEvalDiff - 60, -200, 200) * 5;
 
     // Step 8. Razoring
     // If eval is really low, skip search entirely and return the qsearch value

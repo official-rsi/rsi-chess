@@ -404,6 +404,9 @@ class Worker {
     TranspositionTable&                                      tt;
     const LazyNumaReplicatedSystemWide<Eval::NNUE::Network>& network;
 
+    // The copy in the memory of the node this thread runs on
+    const Eval::NNUE::Network* localNetwork;
+
     // Used by NNUE
     Eval::NNUE::AccumulatorStack  accumulatorStack;
     Eval::NNUE::AccumulatorCaches refreshTable;

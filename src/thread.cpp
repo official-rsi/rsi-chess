@@ -228,10 +228,8 @@ void ThreadPool::set(const NumaConfig&                           numaConfig,
                 auto manager =
                   threadId == 0 ? std::make_unique<Search::SearchManager>(updateContext) : nullptr;
 
-                // When not binding threads we want to force all access to happen
-                // from the same NUMA node, because in case of NUMA replicated memory
-                // accesses we don't want to trash cache in case the threads get scheduled
-                // on the same NUMA node.
+                // When not binding threads we do not know where they will run. They all get
+                // the first node here, and look for the nearest copy of the network later.
                 auto binder = doBindThreads ? OptionalThreadToNumaNodeBinder(numaConfig, numaId)
                                                        : OptionalThreadToNumaNodeBinder(numaId);
 

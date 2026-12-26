@@ -472,6 +472,9 @@ bool Search::Worker::iterative_deepening() {
     {
         rootDepth++;
 
+        // The OS may have moved a thread that is not bound to another node
+        localNetwork = &network.nearest(numaAccessToken, false);
+
         // Do not tune these values. They are not intended for playing strength.
         int seekMateThreshold = 750 + 220000 / (rootDepth * rootDepth);
 
@@ -832,7 +835,8 @@ void Search::Worker::clear() {
         for (auto& h : to)
             h.fill(5);
 
-    refreshTable.clear(network[numaAccessToken]);
+    localNetwork = &network.nearest(numaAccessToken, true);
+    refreshTable.clear(*localNetwork);
 }
 
 
@@ -1966,7 +1970,7 @@ TimePoint Search::Worker::elapsed() const {
 // Evaluate the current position of the game tree, from the point of view of
 // the side to move.
 Value Search::Worker::evaluate(const Position& pos) {
-    return Eval::evaluate(network[numaAccessToken], pos, accumulatorStack, refreshTable);
+    return Eval::evaluate(*localNetwork, pos, accumulatorStack, refreshTable);
 }
 
 namespace {

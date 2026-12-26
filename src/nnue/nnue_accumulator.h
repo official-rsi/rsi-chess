@@ -29,6 +29,7 @@
 #include "../misc.h"
 #include "nnue_architecture.h"
 #include "nnue_common.h"
+#include "nnz_helper.h"
 
 namespace Stockfish {
 class Position;
@@ -106,6 +107,13 @@ class AccumulatorStack {
                   const FeatureTransformer& featureTransformer,
                   // Silence spurious warning on GCC 10
                   [[maybe_unused]] AccumulatorCaches& cache) noexcept;
+
+    // The output of the feature transformer, only for the evaluation in progress. On the call stack
+    // it would lie in other cache lines at every depth of the search.
+    struct {
+        alignas(CacheLineSize) TransformedFeatureType features[L1];
+        NNZInfo<L1> nnzInfo;
+    } transformed;
 
    private:
     [[nodiscard]] AccumulatorState& mut_latest() noexcept;

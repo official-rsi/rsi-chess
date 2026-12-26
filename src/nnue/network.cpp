@@ -21,6 +21,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <new>
 #include <optional>
 #include <string>
 #include <vector>
@@ -34,6 +35,7 @@
 #include "../misc.h"
 #include "../position.h"
 #include "../types.h"
+#include "nnue_accumulator.h"
 #include "nnue_architecture.h"
 #include "nnue_common.h"
 #include "nnue_misc.h"
@@ -141,13 +143,10 @@ Value Network::evaluate(const Position&    pos,
                         AccumulatorStack&  accumulatorStack,
                         AccumulatorCaches& cache) const {
 
-    constexpr u64 alignment = CacheLineSize;
+    auto& [transformedFeatures, nnzInfo] = accumulatorStack.transformed;
 
-    alignas(alignment) TransformedFeatureType transformedFeatures[FeatureTransformer::BufferSize];
-
-    ASSERT_ALIGNED(transformedFeatures, alignment);
-
-    NNZInfo<L1> nnzInfo;
+    static_assert(sizeof(transformedFeatures) == FeatureTransformer::BufferSize);
+    new (&nnzInfo) NNZInfo<L1>;  // resets the count, the lists are written anew anyway
 
     const int bucket = layer_stack(pos);
 

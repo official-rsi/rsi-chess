@@ -1207,11 +1207,28 @@ Value Search::Worker::search(
             // Perform a preliminary qsearch to verify that the move holds
             value = -qsearch<NonPV>(pos, ss + 1, -probCutBeta, -probCutBeta + 1);
 
-            // If the qsearch held, perform the regular search, one ply deeper for the ttMove
-            Depth probCutDepth = depth - (improving ? 5 : 3) + (move == ttData.move);
+            // If the qsearch held, perform the regular search. The depth is one ply more for the
+            // ttMove, and less the further the qsearch is above the ProbCut beta: far enough above
+            // it, the qsearch alone decides.
+            Depth baseDepth    = std::max(depth - (improving ? 5 : 3) + (move == ttData.move), 0);
+            Depth R            = std::clamp((value - probCutBeta) / 330, 0, baseDepth);
+            Depth probCutDepth = baseDepth - R;
+
             if (value >= probCutBeta && probCutDepth > 0)
-                value = -search<NonPV>(pos, ss + 1, -probCutBeta, -probCutBeta + 1, probCutDepth,
+            {
+                // Raise the ProbCut beta to compensate for the noisier search at lower depth
+                Value adjustedBeta = std::min(probCutBeta + 185 * R, VALUE_INFINITE);
+                value = -search<NonPV>(pos, ss + 1, -adjustedBeta, -adjustedBeta + 1, probCutDepth,
                                        !cutNode);
+
+                if (value < adjustedBeta && R > 0)
+                {
+                    // Do a fallback re-search with the full ProbCut depth and the usual beta
+                    probCutDepth = baseDepth;
+                    value        = -search<NonPV>(pos, ss + 1, -probCutBeta, -probCutBeta + 1,
+                                                  probCutDepth, !cutNode);
+                }
+            }
 
             undo_move(pos, move);
 

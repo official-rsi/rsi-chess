@@ -211,6 +211,13 @@ class FeatureTransformer {
         static_assert((HalfDimensions / 2) % OutputChunkSize == 0);
         constexpr IndexType NumOutputChunks = HalfDimensions / 2 / OutputChunkSize;
 
+    #if (USE_NEON >= 8)
+        constexpr IndexType Step = 8;  // vectors whose nonzero chunks are recorded together
+    #else
+        constexpr IndexType Step = 2;
+    #endif
+        static_assert(NumOutputChunks % Step == 0);
+
         [[maybe_unused]] const vec_t   Zero  = vec_zero();
         [[maybe_unused]] const vec_t   FtMax = vec_set_16(FtMaxVal);
         [[maybe_unused]] constexpr int shift = 7;
@@ -251,10 +258,10 @@ class FeatureTransformer {
         // value left by 7, and perform mulhi, which shifts the product
         // right by 16 bits, then we will net a right shift of 9 bits.
 
-        for (IndexType j = 0; j < NumOutputChunks; j += 2)
+        for (IndexType j = 0; j < NumOutputChunks; j += Step)
         {
-            vec_t packed[2];
-            UNROLLED_FOR (IndexType k = 0; k < 2; ++k)
+            vec_t packed[Step];
+            UNROLLED_FOR (IndexType k = 0; k < Step; ++k)
             {
                 const IndexType i = (j + k) * 2;
 
@@ -306,7 +313,11 @@ class FeatureTransformer {
                 packed[k] = out[j + k] = result;
             }
 
+    #if (USE_NEON >= 8)
+            cursor.record8(packed);
+    #else
             cursor.record2(packed[0], packed[1]);
+    #endif
         }
 
 #elif defined(USE_RVV)

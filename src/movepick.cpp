@@ -632,6 +632,8 @@ dispatch:
     }
 }
 
+bool MovePicker::from_the_back() const { return stage == BAD_MOVES; }
+
 void MovePicker::skip_quiet_moves() {
     skipQuiets = true;
     if (stage == BAD_MOVES || stage == GOOD_QUIET)

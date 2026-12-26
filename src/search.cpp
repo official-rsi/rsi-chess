@@ -1609,7 +1609,8 @@ moves_loop:  // When in check, search starts here
 
             if (value + inc > alpha)
             {
-                bestMove = move;
+                bestMove            = move;
+                ss->bestFromTheBack = mp.from_the_back();
 
                 // Update PV even in fail-high case
                 if (PvNode && !rootNode)
@@ -2036,6 +2037,9 @@ void update_all_stats(const Position& pos,
     int bonus = std::min(133 * depth - 85, 1379) + 378 * (bestMove == ttMove)
               + 38 * (ss - 1)->statScore / 1024;
     int malus = std::min(968 * depth - 235, 2244);
+
+    // A best move that came from the back of the order teaches more
+    bonus += 600 * ss->bestFromTheBack;
 
     // Important: don't remove the cast to a 64-bit number else the multiplication
     // can overflow on 32-bit platforms which would change the bench signature

@@ -41,9 +41,9 @@ struct SharedHistories;
 // its previous state when we retract a move. Whenever a move is made on the
 // board (by calling Position::do_move), a StateInfo object must be passed.
 
-struct StateInfo {
+struct alignas(64) StateInfo {
 
-    // Copied when making a move
+    // First cache line: copied when making a move
     Key    materialKey;
     Key    pawnKey;
     Key    minorPieceKey;
@@ -58,14 +58,18 @@ struct StateInfo {
     // Not copied when making a move (will be recomputed anyhow)
     Key      key;
     Bitboard checkersBB;
-    Bitboard blockersForKing[COLOR_NB];
-    Bitboard pinners[COLOR_NB];
-    Bitboard checkSquares[PIECE_TYPE_NB];
-    Bitboard threats[PIECE_TYPE_NB];
     Piece    capturedPiece;
     Move     move;  // the move that led to this state, unless it was a null move
     int      repetition;
+    Bitboard blockersForKing[COLOR_NB];
+    Bitboard pinners[COLOR_NB];
+
+    // Third and fourth cache line
+    alignas(64) Bitboard checkSquares[PIECE_TYPE_NB];
+    Bitboard threats[PIECE_TYPE_NB];
 };
+
+static_assert(sizeof(StateInfo) == 256 && offsetof(StateInfo, key) == 64);
 
 // This error should be used whenever a position is suspected to be unsupported
 // by the engine. In particular positions that may cause hard errors like segmentation fault.
@@ -207,21 +211,21 @@ class Position {
 
     static constexpr u64 placement_bit(Key nonPawnKey) { return u64(1) << (nonPawnKey >> 58); }
 
-    // Data members
-    std::array<Piece, SQUARE_NB>        board;
+    // Data members. All that is needed in every node lies in the first four cache lines.
+    alignas(64) std::array<Piece, SQUARE_NB> board;
     std::array<Bitboard, PIECE_TYPE_NB> byTypeBB;
     std::array<Bitboard, COLOR_NB>      byColorBB;
 
-    int        pieceCount[PIECE_NB];
-    int        castlingRightsMask[SQUARE_NB];
-    Square     castlingRookSquare[CASTLING_RIGHT_NB];
-    Bitboard   castlingPath[CASTLING_RIGHT_NB];
+    StateInfo* st;
     int        gamePly;
+    u16        stateIdx;
     Color      sideToMove;
     bool       chess960;
+    u8         pieceCount[PIECE_NB];
+    Square     castlingRookSquare[CASTLING_RIGHT_NB];
+    u8         castlingRightsMask[SQUARE_NB];
+    Bitboard   castlingPath[CASTLING_RIGHT_NB];
     Dirties    scratchDirties;
-    u16        stateIdx;
-    StateInfo* st;
     StateInfo  stateInfos[MAX_HIST];
 };
 

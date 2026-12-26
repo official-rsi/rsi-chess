@@ -1389,11 +1389,14 @@ moves_loop:  // When in check, search starts here
 
             if (value < singularBeta)
             {
+                // Easier if the move before was reduced
+                int reductionAdj = 20 * std::max(priorReduction, 0);
                 int corrValAdj   = std::abs(correctionValue) / 201447;
                 int doubleMargin = -2 + 191 * PvNode - 161 * !ttCapture - corrValAdj
-                                 - 383 * ttMoveHistory / 32768 - (ss->ply > rootDepth) * 37;
+                                 - 383 * ttMoveHistory / 32768 - (ss->ply > rootDepth) * 37
+                                 - reductionAdj;
                 int tripleMargin = 70 + 267 * PvNode - 198 * !ttCapture + 79 * ss->ttPv - corrValAdj
-                                 - (ss->ply > rootDepth) * 42;
+                                 - (ss->ply > rootDepth) * 42 - reductionAdj;
 
                 // One more ply if the move before was singular, too
                 extension = 1 + (value < singularBeta - doubleMargin)

@@ -19,6 +19,8 @@
 #define NNUE_FEATURES_FULL_THREATS_INCLUDED
 
 
+#include <vector>
+
 #include "../../misc.h"
 #include "../../types.h"
 #include "../nnue_common.h"
@@ -42,6 +44,17 @@ class FullThreats {
     // Number of feature dimensions
     static constexpr IndexType Dimensions = 59808;
 
+    // In memory the rows of weights are not ordered by feature but by what is on the board: every
+    // threat has a block of four rows, for the perspective whose piece attacks and for the other
+    // one, and the same two for the mirror image. With numbers as White uses them, a row is
+    //     4 * threat + 2 * ((attacker on the files e to h) ^ (threat is odd)) + (attacker is black)
+    // So the row for Black is the row for White ^ 1, or ^ 3 if the kings stand on different halves
+    // of the board. This saves a second look into the tables, and both rows lie on one page.
+    // Four rows fill one way of a first level cache of 32 KB. With the halves of every other block
+    // exchanged, the threats of a piece do not all compete for the same quarter of it.
+    // This returns the feature of every row, there are as many rows as features.
+    static std::vector<u16> features_of_rows();
+
     // clang-format off
     static constexpr int map[PIECE_TYPE_NB-2][PIECE_TYPE_NB-2] = {
       {-1,  0, -1,  1, -1, -1},
@@ -57,6 +70,7 @@ class FullThreats {
     static constexpr IndexType MaxActiveDimensions = 256;
     using DiffType                                 = DirtyThreats;
 
+    // Number of a row, Dimensions or more if the threat is no feature
     static IndexType
     make_index(Color perspective, Piece attkr, Square from, Square to, Piece attkd, Square ksq);
 
@@ -66,21 +80,14 @@ class FullThreats {
                                  const ThreatWeightType* weights,
                                  RowLists&               lists);
 
-    // List the rows of recently changed features, for one perspective or for both. The other way
-    // round if the last move is taken back.
+    // List the rows of recently changed features. The other way round if the last move is taken
+    // back.
     static void list_changed_rows(Color                   perspective,
                                   Square                  ksq,
                                   const DiffType&         diff,
                                   const ThreatWeightType* weights,
                                   RowLists&               lists,
                                   bool                    takeBack);
-
-    static void list_changed_rows_both(Square                  white_ksq,
-                                       Square                  black_ksq,
-                                       const DiffType&         diff,
-                                       const ThreatWeightType* weights,
-                                       RowLists&               white_lists,
-                                       RowLists&               black_lists);
 };
 
 }  // namespace Stockfish::Eval::NNUE::Features

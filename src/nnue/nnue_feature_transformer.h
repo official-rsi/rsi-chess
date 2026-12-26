@@ -26,6 +26,8 @@
 #include <cstring>
 #include <iosfwd>
 #include <iterator>
+#include <numeric>
+#include <vector>
 
 #include "../position.h"
 #include "../types.h"
@@ -85,8 +87,8 @@ class FeatureTransformer {
     static constexpr IndexType InputDimensions       = PsqDimensions + ThreatAndPpDimensions;
     static constexpr IndexType OutputDimensions      = HalfDimensions;
     static constexpr IndexType ThreatWeightSize      = ThreatInputDimensions * HalfDimensions;
-    static constexpr IndexType PairWeightSize        = PairInputDimensions * HalfDimensions;
-    static constexpr IndexType ThreatAndPpWeightSize = ThreatAndPpDimensions * HalfDimensions;
+    static constexpr IndexType PairWeightSize        = PairFeatureSet::RowCount * HalfDimensions;
+    static constexpr IndexType ThreatAndPpWeightSize = ThreatWeightSize + PairWeightSize;
 
     using BiasesArray            = std::array<BiasType, HalfDimensions>;
     using WeightArray            = std::array<WeightType, HalfDimensions * PsqDimensions>;
@@ -158,15 +160,35 @@ class FeatureTransformer {
 #endif
     }
 
-    ThreatWeightType* threatWeightData() { return threatAndPpWeights.data(); }
-    ThreatWeightType* pawnPairWeightData() { return threatWeightData() + ThreatWeightSize; }
+    // Reads the weights of all features of one kind, each into the rows that belong to it
+    template<typename FeatureSet>
+    static void read_rows(std::istream& stream, ThreatWeightType* rows) {
+        const auto features = FeatureSet::features_of_rows();
+
+        // The rows in the order in which the file has their features
+        std::vector<usize> order(features.size());
+        std::iota(order.begin(), order.end(), 0);
+        std::sort(order.begin(), order.end(),
+                  [&](usize a, usize b) { return features[a] < features[b]; });
+
+        std::array<ThreatWeightType, HalfDimensions> buffer;
+        auto                                         row = order.begin();
+
+        for (IndexType feature = 0; feature < FeatureSet::Dimensions; ++feature)
+        {
+            read_little_endian(stream, buffer.data(), buffer.size());
+
+            for (; row != order.end() && features[*row] == feature; ++row)
+                std::copy(buffer.begin(), buffer.end(), rows + *row * HalfDimensions);
+        }
+    }
 
     // Read network parameters
     bool read_parameters(std::istream& stream) {
         read_little_endian(stream, biases.data(), HalfDimensions);
 
-        read_little_endian(stream, threatWeightData(), ThreatWeightSize);
-        read_little_endian(stream, pawnPairWeightData(), PairWeightSize);
+        read_rows<ThreatFeatureSet>(stream, threatAndPpWeights.data());
+        read_rows<PairFeatureSet>(stream, threatAndPpWeights.data() + ThreatWeightSize);
 
         read_little_endian(stream, weights.data(), weights.size());
 
@@ -383,11 +405,13 @@ class FeatureTransformer {
     alignas(CacheLineSize) BiasesArray biases;
     alignas(CacheLineSize) WeightArray weights;
 
-    // Threats and pawn-pair features are concatenated into one array to allow for a single index to address either.
-    // The first pawn-pair feature is at index ThreatFeatureSet::Dimensions.
+    // Rows of threats and pawn pairs are concatenated into one array to allow for a single index to
+    // address either. The first row of a pawn pair is at index ThreatFeatureSet::Dimensions.
+    // Blocks of four rows are aligned, as RowLists::push_turned() turns the address of a row.
     static_assert(PairFeatureSet::IndexBase == ThreatFeatureSet::Dimensions);
+    static_assert(ThreatFeatureSet::Dimensions % 4 == 0);
 
-    alignas(CacheLineSize) ThreatAndPpWeightArray threatAndPpWeights;
+    alignas(4 * HalfDimensions) ThreatAndPpWeightArray threatAndPpWeights;
 };
 
 }  // namespace Stockfish::Eval::NNUE

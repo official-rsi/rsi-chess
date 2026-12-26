@@ -598,10 +598,12 @@ void update_accumulator_incremental_both(const FeatureTransformer& featureTransf
                                      featureTransformer.psq_weights(whiteBlock), white, false);
     PSQFeatureSet::list_changed_rows(BLACK, black_ksq, target_state.dirtyPiece,
                                      featureTransformer.psq_weights(blackBlock), black, false);
-    ThreatFeatureSet::list_changed_rows_both(white_ksq, black_ksq, target_state.dirtyThreats,
-                                             thrWeights, white, black);
-    PairFeatureSet::list_changed_rows_both(white_ksq, black_ksq, target_state.dirtyPawnPairs,
-                                           thrWeights, white, black);
+
+    ThreatFeatureSet::list_changed_rows(WHITE, white_ksq, target_state.dirtyThreats, thrWeights,
+                                        white, false);
+    PairFeatureSet::list_changed_rows(WHITE, white_ksq, target_state.dirtyPawnPairs, thrWeights,
+                                      white, false);
+    black.push_turned(white, OrientTBL[white_ksq] == OrientTBL[black_ksq]);
 
     update_accumulator(computed.accumulation[WHITE].data(), target_state.accumulation[WHITE].data(),
                        white);

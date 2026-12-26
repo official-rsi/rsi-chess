@@ -164,6 +164,24 @@ struct RowLists {
         added += valid & add;
     }
 
+    // Lists the threats and pawn pairs of the other side as this one sees them: each is another row
+    // of the same block of four, see FullThreats. Both lists begin with the rows of the pieces, as
+    // many for one side as for the other, and these are left out.
+    void push_turned(const RowLists& other, bool sameHalf) {
+        const std::uintptr_t change = (sameHalf ? 1 : 3) * RowSize;
+        const auto           turned = [&](const i8* row) {
+            return reinterpret_cast<const i8*>(reinterpret_cast<std::uintptr_t>(row) ^ change);
+        };
+
+        while (removed - rows > other.removed - other.rows)
+        {
+            --removed;
+            *removed = turned(other.rows[removed - rows]);
+        }
+        for (; added - rows < other.added - other.rows; ++added)
+            *added = turned(other.rows[added - rows]);
+    }
+
     // The index can be out of range, so don't form a pointer into the array
     static const i8* row(const i8* weights, usize index) {
         return reinterpret_cast<const i8*>(reinterpret_cast<std::uintptr_t>(weights)

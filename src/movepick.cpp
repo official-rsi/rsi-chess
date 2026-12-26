@@ -23,6 +23,10 @@
 #include <cassert>
 #include <limits>
 
+#if defined(USE_AVX512ICL)
+    #include <immintrin.h>
+#endif
+
 #include "bitboard.h"
 #include "misc.h"
 #include "position.h"
@@ -70,6 +74,80 @@ static_assert(KeyScale >= MAX_MOVES);
 constexpr int make_key(int score, int index) { return KeyScale * score - index; }
 constexpr int index_of(int key) { return -key & (KeyScale - 1); }
 constexpr int score_of(int key) { return (key + KeyScale - 1) >> KeyShift; }
+
+#ifdef USE_AVX512ICL
+
+// The histories by [piece][to] summed up, one row of 64 squares for each type of our pieces
+struct alignas(64) QuietSums {
+    int rows[PIECE_TYPE_NB][SQUARE_NB];
+
+    // Place of a square in its row, as the unpack instructions leave them
+    static constexpr auto Slots = [] {
+        std::array<u8, SQUARE_NB> slots{};
+        for (int s = 0; s < SQUARE_NB; ++s)
+            slots[s] = u8((s & 35) | ((s & 4) << 2) | ((s & 24) >> 1));
+        return slots;
+    }();
+
+    // The first history counts twice. Other threads may write single entries meanwhile, a load sees
+    // each of them either old or new.
+    void set_row(PieceType pt, const std::array<const i16*, 6>& histories) {
+
+        const __m512i twoOne = _mm512_set1_epi32(0x00010002);
+        const __m512i oneOne = _mm512_set1_epi16(1);
+
+        for (int i = 0; i < SQUARE_NB; i += 32)
+        {
+            const auto load = [&](int h) { return _mm512_loadu_si512(histories[h] + i); };
+
+            const __m512i h0 = load(0), h1 = load(1), h2 = load(2);
+            const __m512i h3 = load(3), h4 = load(4), h5 = load(5);
+
+            __m512i lo = _mm512_madd_epi16(_mm512_unpacklo_epi16(h0, h1), twoOne);
+            __m512i hi = _mm512_madd_epi16(_mm512_unpackhi_epi16(h0, h1), twoOne);
+            lo         = _mm512_dpwssd_epi32(lo, _mm512_unpacklo_epi16(h2, h3), oneOne);
+            hi         = _mm512_dpwssd_epi32(hi, _mm512_unpackhi_epi16(h2, h3), oneOne);
+            lo         = _mm512_dpwssd_epi32(lo, _mm512_unpacklo_epi16(h4, h5), oneOne);
+            hi         = _mm512_dpwssd_epi32(hi, _mm512_unpackhi_epi16(h4, h5), oneOne);
+
+            _mm512_store_si512(&rows[pt][i], lo);
+            _mm512_store_si512(&rows[pt][i + 16], hi);
+        }
+    }
+};
+
+// One bit for each type of piece, so that a byte can hold a set of them
+constexpr int type_bit(PieceType pt) { return 128 >> pt; }
+
+// Transposes the bitboards of all types of pieces: byte s of the result is the set of those types
+// whose bitboard contains square s.
+__m512i types_by_square(const Bitboard* byType) {
+    static constexpr auto ByRank = [] {
+        std::array<u8, 64> index{};
+        for (int i = 0; i < 64; ++i)
+            index[i] = u8(8 * (i % 8) + i / 8);
+        return index;
+    }();
+
+    const __m512i ranks =
+      _mm512_permutexvar_epi8(_mm512_loadu_si512(ByRank.data()), _mm512_loadu_si512(byType));
+    return _mm512_gf2p8affine_epi64_epi8(_mm512_set1_epi64(0x8040201008040201), ranks, 0);
+}
+
+// The values at 16 places of a table, loaded one by one: gather instructions are slower
+// on AMD CPUs and, since the microcode updates against Downfall, on Intel CPUs.
+template<typename T>
+__m512i look_up(const T* table, __m512i places) {
+    alignas(64) u32 p[16];
+    _mm512_store_si512(p, places);
+
+    const auto at = [&](int i) { return int(table[p[i]]); };
+
+    return _mm512_setr_epi32(at(0), at(1), at(2), at(3), at(4), at(5), at(6), at(7), at(8), at(9),
+                             at(10), at(11), at(12), at(13), at(14), at(15));
+}
+
+#endif
 
 }  // namespace
 
@@ -155,6 +233,105 @@ sf_never_inline void MovePicker::generate_and_score() {
     finish_keys<CaptureBlock>(best);
 }
 
+#ifdef USE_AVX512ICL
+
+// Generates the quiet moves and scores them with the histories, 16 at a time.
+// Returns the largest key.
+int MovePicker::score_quiets() {
+
+    // For each type of piece, those that are worth less
+    alignas(64) static constexpr auto LesserTypes = [] {
+        std::array<int, PIECE_NB> types{};
+        types[KNIGHT] = types[BISHOP] = type_bit(PAWN);
+        types[ROOK]                   = types[KNIGHT] | type_bit(KNIGHT) | type_bit(BISHOP);
+        types[QUEEN]                  = types[ROOK] | type_bit(ROOK);
+        return types;
+    }();
+
+    const Color us       = pos.side_to_move();
+    const auto& mainHist = (*mainHistory)[us];
+    const auto& pawnHist = sharedHistory->pawn_entry(pos);
+
+    // Adding the histories up by rows reads every cache line once, and all rows at the same time
+    QuietSums sums;
+    for (PieceType pt = PAWN; pt <= KING; ++pt)
+        if (pos.pieces(us, pt))
+        {
+            const Piece pc  = make_piece(us, pt);
+            const auto  row = [](const auto& entries) {
+                static_assert(sizeof(entries) == sizeof(i16) * SQUARE_NB);
+                return reinterpret_cast<const i16*>(&entries);
+            };
+            sums.set_row(pt,
+                         {row(pawnHist[pc]), row((*continuationHistory[0])[pc]),
+                          row((*continuationHistory[1])[pc]), row((*continuationHistory[2])[pc]),
+                          row((*continuationHistory[3])[pc]), row((*continuationHistory[5])[pc])});
+        }
+
+    size = int(generate<QUIETS>(pos, moves) - moves);
+
+    // One byte for each square
+    const __m512i board   = _mm512_loadu_si512(pos.piece_array().data());
+    const __m512i slots   = _mm512_loadu_si512(QuietSums::Slots.data());
+    const __m512i threats = types_by_square(pos.all_threats());
+    const __m512i checks  = types_by_square(pos.all_check_squares());
+
+    // Both take the index from the lowest bits of each 32-bit lane
+    const auto by_square = [](__m512i bytes, __m512i squares) {
+        return _mm512_maskz_permutexvar_epi8(0x1111111111111111, squares, bytes);
+    };
+    const auto by_type = [](const auto& table, __m512i types) {
+        return _mm512_permutexvar_epi32(types, _mm512_loadu_si512(table.data()));
+    };
+
+    const __m512i lanes = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(AllSquares));
+    const __m512i noKey = _mm512_set1_epi32(NoKey);
+    __m512i       best  = noKey;
+
+    for (int i = 0; i < size; i += 16)
+    {
+        const u16     valid = u16(_bzhi_u32(0xFFFF, size - i));
+        const __m512i m     = _mm512_maskz_cvtepu16_epi32(
+          valid, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(moves + i)));
+        const __m512i from = _mm512_srli_epi32(m, Move::FromSqShift);
+        const __m512i pt   = _mm512_and_si512(by_square(board, from), _mm512_set1_epi32(7));
+
+        // histories
+        const __m512i cell = _mm512_add_epi32(_mm512_slli_epi32(pt, 6), by_square(slots, m));
+        const __m512i main = look_up(reinterpret_cast<const i16*>(&mainHist), m);
+        __m512i       value =
+          _mm512_add_epi32(look_up(&sums.rows[0][0], cell), _mm512_slli_epi32(main, 1));
+
+        // penalty for moving to a square threatened by a lesser piece
+        // or bonus for escaping an attack by a lesser piece.
+        const __m512i lesser = by_type(LesserTypes, pt);
+        const __m512i weight = by_type(ScaledPieceValue<20>, pt);
+        const u16     into   = _mm512_test_epi32_mask(by_square(threats, m), lesser);
+        const u16     outOf  = _mm512_test_epi32_mask(by_square(threats, from), lesser);
+        value                = _mm512_mask_sub_epi32(value, into, value, weight);
+        value                = _mm512_mask_add_epi32(value, outOf, value, weight);
+
+        // bonus for checks
+        const __m512i typeBit  = _mm512_srlv_epi32(_mm512_set1_epi32(type_bit(NO_PIECE_TYPE)), pt);
+        const u16     checking = _mm512_mask_test_epi32_mask(valid, by_square(checks, m), typeBit);
+        u32           good     = 0;
+        for (u32 b = checking; b; b &= b - 1)
+            good |= u32(pos.see_ge(moves[i + lsb(b)], -75)) << lsb(b);
+        value = _mm512_mask_add_epi32(value, u16(good), value, _mm512_set1_epi32(16384));
+
+        // make_key()
+        const __m512i index = _mm512_add_epi32(lanes, _mm512_set1_epi32(i));
+        const __m512i key =
+          _mm512_mask_sub_epi32(noKey, valid, _mm512_slli_epi32(value, KeyShift), index);
+        _mm512_storeu_si512(keys + i, key);
+        best = _mm512_max_epi32(best, key);
+    }
+
+    return _mm512_reduce_max_epi32(best);
+}
+
+#else
+
 // Generates the quiet moves and scores them with the histories. Returns the largest key.
 int MovePicker::score_quiets() {
 
@@ -230,6 +407,8 @@ int MovePicker::score_quiets() {
     size = n;
     return best;
 }
+
+#endif
 
 template<>
 sf_never_inline void MovePicker::generate_and_score<QUIETS>() {

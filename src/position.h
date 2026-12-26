@@ -114,6 +114,11 @@ class Position {
     Bitboard checkers() const;
     Bitboard blockers_for_king(Color c) const;
     Bitboard check_squares(PieceType pt) const;
+
+    // The arrays behind check_squares() and threats_by(), indexed by piece type
+    const Bitboard* all_check_squares() const;
+    const Bitboard* all_threats() const;
+
     Bitboard pinners(Color c) const;
 
     // Attacks to/from a given square
@@ -309,6 +314,13 @@ inline Bitboard Position::blockers_for_king(Color c) const { return st->blockers
 inline Bitboard Position::pinners(Color c) const { return st->pinners[c]; }
 
 inline Bitboard Position::check_squares(PieceType pt) const { return st->checkSquares[pt]; }
+
+inline const Bitboard* Position::all_check_squares() const { return st->checkSquares; }
+
+inline const Bitboard* Position::all_threats() const {
+    threats_by(ALL_PIECES);  // computes them if necessary
+    return st->threats;
+}
 
 inline Key Position::key() const { return adjust_key50(st->key); }
 

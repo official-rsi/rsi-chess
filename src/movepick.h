@@ -28,6 +28,10 @@ namespace Stockfish {
 
 class Position;
 
+namespace Search {
+struct Stack;
+}
+
 enum Stages : i8;
 
 // The MovePicker class is used to pick one legal move at a time from the
@@ -47,9 +51,8 @@ class MovePicker {
                const ButterflyHistory*,
                const LowPlyHistory*,
                const CapturePieceToHistory*,
-               const PieceToHistory**,
                const SharedHistories*,
-               int);
+               const Search::Stack*);
     MovePicker(const Position&, Move, int, const CapturePieceToHistory*);
     Move next_move();
     void skip_quiet_moves() { skipQuiets = true; }
@@ -58,6 +61,8 @@ class MovePicker {
     template<GenType T>
     void generate_and_score();
     int  score_quiets();
+
+    const PieceToHistory& continuation_history(int pliesAgo) const;
 
     template<int Block>
     void finish_keys(int largest);
@@ -71,14 +76,13 @@ class MovePicker {
     const ButterflyHistory*      mainHistory;
     const LowPlyHistory*         lowPlyHistory;
     const CapturePieceToHistory* captureHistory;
-    const PieceToHistory**       continuationHistory;
     const SharedHistories*       sharedHistory;
+    const Search::Stack*         ss;
     Move                         ttMove;
     Stages                       stage;
     Stages                       first_stage;
     int                          threshold;
     Depth                        depth;
-    int                          ply;
     bool                         skipQuiets = false;
 
     // The list of generated moves is not sorted. Every move has a key, and the next one to pick

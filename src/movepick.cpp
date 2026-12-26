@@ -30,6 +30,8 @@
 #include "bitboard.h"
 #include "misc.h"
 #include "position.h"
+#include "search.h"
+// IWYU pragma: no_include "syzygy/tbprobe.h"
 
 namespace Stockfish {
 
@@ -163,18 +165,16 @@ MovePicker::MovePicker(const Position&              p,
                        const ButterflyHistory*      mh,
                        const LowPlyHistory*         lph,
                        const CapturePieceToHistory* cph,
-                       const PieceToHistory**       ch,
                        const SharedHistories*       sh,
-                       int                          pl) :
+                       const Search::Stack*         stack) :
     pos(p),
     mainHistory(mh),
     lowPlyHistory(lph),
     captureHistory(cph),
-    continuationHistory(ch),
     sharedHistory(sh),
+    ss(stack),
     ttMove(ttm),
-    depth(d),
-    ply(pl) {
+    depth(d) {
 
     first_stage = pos.checkers() ? EVASION : depth > 0 ? GOOD_CAPTURE : QSEARCH;
 
@@ -193,6 +193,10 @@ MovePicker::MovePicker(const Position& p, Move ttm, int th, const CapturePieceTo
 
     first_stage = PROBCUT;
     stage       = ttm && pos.capture_stage(ttm) && pos.legal(ttm) ? TT : INIT_FIRST_STAGE;
+}
+
+inline const PieceToHistory& MovePicker::continuation_history(int pliesAgo) const {
+    return *(ss - pliesAgo)->continuationHistory;
 }
 
 // Generates captures or evasions and assigns a numerical value to each, used for ordering.
@@ -225,7 +229,7 @@ sf_never_inline void MovePicker::generate_and_score() {
 
         else
             value = (*mainHistory)[pos.side_to_move()][m.raw()]
-                  + (*continuationHistory[0])[pos.moved_piece(m)][to];
+                  + continuation_history(1)[pos.moved_piece(m)][to];
 
         keys[i] = make_key(value, i);
         best    = std::max(best, keys[i]);
@@ -262,10 +266,9 @@ int MovePicker::score_quiets() {
                 static_assert(sizeof(entries) == sizeof(i16) * SQUARE_NB);
                 return reinterpret_cast<const i16*>(&entries);
             };
-            sums.set_row(pt,
-                         {row(pawnHist[pc]), row((*continuationHistory[0])[pc]),
-                          row((*continuationHistory[1])[pc]), row((*continuationHistory[2])[pc]),
-                          row((*continuationHistory[3])[pc]), row((*continuationHistory[5])[pc])});
+            sums.set_row(pt, {row(pawnHist[pc]), row(continuation_history(1)[pc]),
+                              row(continuation_history(2)[pc]), row(continuation_history(3)[pc]),
+                              row(continuation_history(4)[pc]), row(continuation_history(6)[pc])});
         }
 
     size = int(generate<QUIETS>(pos, moves) - moves);
@@ -351,11 +354,11 @@ int MovePicker::score_quiets() {
 
     // Six tables by [piece][to], all read at the same place
     const auto* pawnHist = &sharedHistory->pawn_entry(pos)[NO_PIECE][SQ_A1];
-    const auto* ch0      = &(*continuationHistory[0])[NO_PIECE][SQ_A1];
-    const auto* ch1      = &(*continuationHistory[1])[NO_PIECE][SQ_A1];
-    const auto* ch2      = &(*continuationHistory[2])[NO_PIECE][SQ_A1];
-    const auto* ch3      = &(*continuationHistory[3])[NO_PIECE][SQ_A1];
-    const auto* ch5      = &(*continuationHistory[5])[NO_PIECE][SQ_A1];
+    const auto* ch1      = &continuation_history(1)[NO_PIECE][SQ_A1];
+    const auto* ch2      = &continuation_history(2)[NO_PIECE][SQ_A1];
+    const auto* ch3      = &continuation_history(3)[NO_PIECE][SQ_A1];
+    const auto* ch4      = &continuation_history(4)[NO_PIECE][SQ_A1];
+    const auto* ch6      = &continuation_history(6)[NO_PIECE][SQ_A1];
 
     int n = 0, best = NoKey;
 
@@ -380,11 +383,11 @@ int MovePicker::score_quiets() {
 
             int value = 2 * mainHist[move];
             value += 2 * pawnHist[cell];
-            value += ch0[cell];
             value += ch1[cell];
             value += ch2[cell];
             value += ch3[cell];
-            value += ch5[cell];
+            value += ch4[cell];
+            value += ch6[cell];
             value += threats[lesser >> to & 1];
 
             moves[n] = Move(u16(move));
@@ -415,6 +418,7 @@ sf_never_inline void MovePicker::generate_and_score<QUIETS>() {
 
     int best = score_quiets();
 
+    const int ply = ss->ply;
     if (ply < LOW_PLY_HISTORY_SIZE)
     {
         best = NoKey;

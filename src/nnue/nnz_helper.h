@@ -19,10 +19,19 @@
 #ifndef NNZ_HELPER_H_INCLUDED
 #define NNZ_HELPER_H_INCLUDED
 
+#include <array>
+#include <cstring>
 #include <utility>
 
+#include "../bitboard.h"
 #include "nnue_common.h"
 #include "simd.h"
+
+// Without dot product instructions the sparse layer takes four chunks at a time and needs a list
+// of them. See AffineTransformSparseInput::propagate_by_fours().
+#if defined(USE_AVX2) && !defined(USE_AVX512) && !defined(USE_VNNI)
+    #define USE_SUMS_OF_FOUR
+#endif
 
 namespace Stockfish::Eval::NNUE {
 
@@ -107,6 +116,69 @@ struct NNZInfo {
 #elif defined(USE_RVV)
     usize count = 0;
     u16   nnz[Dimensions];  // indices of non-zero chunks
+#elif defined(USE_SUMS_OF_FOUR)
+    static_assert(Dimensions / 4 <= 256);
+
+    // Indices of non-zero chunks in ascending order. Eight are written at a time, whatever their
+    // number is.
+    u8       nnz[Dimensions / 4 + 8];
+    unsigned count = 0;
+
+    // The positions of the bits of a byte, from the lowest one on
+    alignas(64) static constexpr auto BitPositions = []() {
+        std::array<u64, 256> positions{};
+        for (usize bits = 0; bits < 256; ++bits)
+            for (usize bit = 0, n = 0; bit < 8; ++bit)
+                if (bits >> bit & 1)
+                    positions[bits] |= u64(bit) << (8 * n++);
+        return positions;
+    }();
+
+    struct NNZCursor {
+        static constexpr u64 AllBytes = 0x0101010101010101ULL;
+
+        NNZInfo& info;
+        u8*      out;
+        u64      base;  // index of the first chunk of the next vector, in every byte
+
+        NNZCursor(NNZInfo& info_, bool perspective) :
+            info(info_),
+            out(info.nnz + info.count),
+            base(perspective * Dimensions / 8 * AllBytes) {}
+
+        void record2(SIMD::vec_t neurons1, SIMD::vec_t neurons2) {
+            record(neurons1);
+            record(neurons2);
+        }
+
+        sf_always_inline void record(SIMD::vec_t neurons) {
+            const unsigned bits    = vec_nnz(neurons);
+            const u64      indices = BitPositions[bits] + base;
+
+            std::memcpy(out, &indices, sizeof(indices));
+            out += popcount(bits);
+            base += 8 * AllBytes;
+        }
+
+        ~NNZCursor() {
+            info.count = unsigned(out - info.nnz);
+
+            // The list is read in groups of four. The first index that is missing in it, the one of
+            // a chunk of zeros, fills up the last group. Behind the end of the list may be anything:
+            // an index that stands there at its own place is not in the list either, so its chunk is
+            // zero, too.
+            for (usize i = 0; i < Dimensions / 4; i += 8)
+                if (const u64 gaps =
+                      load_as<u64>(info.nnz + i) ^ (0x0706050403020100ULL + i * AllBytes))
+                {
+                    const u64 indices = (i + lsb(gaps) / 8) * AllBytes;
+                    std::memcpy(out, &indices, sizeof(indices));
+                    break;
+                }
+        }
+    };
+
+    NNZCursor make_cursor(bool perspective) { return {*this, perspective}; }
 #else
     // Each 8-bit chunk
     alignas(8) u8 bitset[(Dimensions + 31) / 32];

@@ -46,10 +46,26 @@
 
 #endif
 
+#include <type_traits>
+
 #include "../types.h"
 #include "nnue_common.h"
 
 namespace Stockfish::Eval::NNUE::SIMD {
+
+// An empty asm statement that might change the value: the compiler has to have it in a register
+// here, and can't trace it back to where it came from. Without this, compilers undo what the code
+// does on purpose, like computing an address once or loading a vector once for two uses. Only for
+// x86, on ARM the compilers do better without it.
+template<typename T>
+sf_always_inline void opt_barrier([[maybe_unused]] T& value) {
+#if defined(__GNUC__) && defined(USE_SSE2) && !defined(__wasm__)
+    if constexpr (std::is_pointer_v<T>)
+        asm("" : "+r"(value));
+    else
+        asm("" : "+v"(value));
+#endif
+}
 
 #if defined(USE_AVX2)
     #define USE_PAIR_ACTIVATIONS

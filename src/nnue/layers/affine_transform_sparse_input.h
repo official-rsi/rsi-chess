@@ -121,10 +121,83 @@ class AffineTransformSparseInput {
         return h;
     }
 
+#if defined(USE_SUMS_OF_FOUR)
+    // Without a dot product instruction, maddubs makes 16-bit sums of two products, and madd has to
+    // multiply them by one to widen them to 32 bits, which costs as much as the products. So the
+    // sums of four chunks are added up in 16 bits first and widened together.
+    //
+    // A 16-bit lane then holds eight products of an unsigned input and a weight of -128 to 127. If
+    // these eight inputs add up to 255 at most, the products can't add up to more than 255 * 128,
+    // which fits, whatever the weights are. So no network has to be checked when it is loaded, but
+    // the inputs are: with larger sums this returns false, and the layer is done chunk by chunk.
+    sf_always_inline bool propagate_by_fours(const InputType*       input,
+                                             OutputType*            output,
+                                             const NNZInfo<InDims>& nnzInfo) const {
+        constexpr IndexType NumRegs = OutputDimensions / 8;
+
+        const __m256i ones      = _mm256_set1_epi16(1);
+        const __m256i swapBytes = _mm256_set1_epi32(0x02030001);
+
+        const i8* weights_cp = weights;
+        // GCC would add the offset of the weights in the layer to every index
+        SIMD::opt_barrier(weights_cp);
+
+        __m256i acc[NumRegs];
+        UNROLLED_FOR (IndexType k = 0; k < NumRegs; ++k)
+            acc[k] = reinterpret_cast<const __m256i*>(biases)[k];
+
+        __m256i         tooLarge = _mm256_setzero_si256();
+        const u8* const end      = nnzInfo.nnz + nnzInfo.count;
+        for (const u8* group = nnzInfo.nnz; group < end; group += 4)
+        {
+            __m256i        in[4];
+            const __m256i* col[4];
+            UNROLLED_FOR (IndexType j = 0; j < 4; ++j)
+            {
+                const usize i = group[j];
+                in[j]         = _mm256_set1_epi32(load_as<i32>(input + i * ChunkSize));
+                // First the input, so that the index can become the address of the weights in place
+                SIMD::opt_barrier(in[j]);
+                col[j] =
+                  reinterpret_cast<const __m256i*>(&weights_cp[i * OutputDimensions * ChunkSize]);
+            }
+            // One register for each address. An index in every load costs Intel CPUs a micro-op.
+            UNROLLED_FOR (IndexType j = 0; j < 4; ++j)
+                SIMD::opt_barrier(col[j]);
+
+            // Each byte becomes the sum of four inputs, or 255 if that is less, and the average with
+            // the other byte of its lane is 128 or more if all eight inputs add up to 255 or more.
+            // All 32-bit parts are equal, as each chunk is repeated in its register.
+            const __m256i sums =
+              _mm256_adds_epu8(_mm256_adds_epu8(in[0], in[1]), _mm256_adds_epu8(in[2], in[3]));
+            const __m256i averages = _mm256_avg_epu8(sums, _mm256_shuffle_epi8(sums, swapBytes));
+            tooLarge               = _mm256_or_si256(tooLarge, averages);
+
+            UNROLLED_FOR (IndexType k = 0; k < NumRegs; ++k)
+            {
+                __m256i products = _mm256_maddubs_epi16(in[0], col[0][k]);
+                UNROLLED_FOR (IndexType j = 1; j < 4; ++j)
+                    products = _mm256_add_epi16(products, _mm256_maddubs_epi16(in[j], col[j][k]));
+                acc[k] = _mm256_add_epi32(acc[k], _mm256_madd_epi16(products, ones));
+            }
+        }
+
+        UNROLLED_FOR (IndexType k = 0; k < NumRegs; ++k)
+            reinterpret_cast<__m256i*>(output)[k] = acc[k];
+
+        return !_mm256_movemask_epi8(tooLarge);  // the highest bit of every byte
+    }
+#endif
+
     // Forward propagation
     void propagate(const InputType*                        input,
                    OutputType*                             output,
                    [[maybe_unused]] const NNZInfo<InDims>& nnzInfo) const {
+
+#if defined(USE_SUMS_OF_FOUR)
+        if (propagate_by_fours(input, output, nnzInfo))
+            return;
+#endif
 
 #if (defined(USE_SSSE3) || defined(USE_LSX) || defined(USE_LASX) || (USE_NEON >= 8))
     #if defined(USE_AVX512)
@@ -207,7 +280,7 @@ class AffineTransformSparseInput {
         // convince GCC to not do weird pointer arithmetic in the following loops
         const i8* weights_cp = weights;
 
-    #if defined(USE_AVX512)
+    #if defined(USE_AVX512) || defined(USE_SUMS_OF_FOUR)
         const auto* start = nnzInfo.nnz;
         const auto* end   = nnzInfo.nnz + nnzInfo.count;
 
@@ -270,11 +343,7 @@ class AffineTransformSparseInput {
             #endif
         #endif
 
-        // GCC also folds the AVX2 block offsets into the per-bit index,
-        // costing two extra adds for every nonzero input chunk.
-        #if defined(FIX_GCC15_MISOPTIMIZATION) \
-          || (defined(USE_AVX2) && !defined(USE_AVXVNNI) && defined(__GNUC__) \
-              && !defined(__clang__))
+        #ifdef FIX_GCC15_MISOPTIMIZATION
             asm("" : "+r"(base_addr), "+r"(weights_base));  // opt barrier
         #endif
 

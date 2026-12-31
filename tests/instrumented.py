@@ -278,6 +278,16 @@ class TestInteractive(metaclass=OrderedClassMembers):
         assert nodes and max(nodes) < 10, nodes
         self.stockfish.send_command(f"setoption name Threads value {get_threads()}")
 
+    def test_networks_in_turn_with_four_threads(self):
+        if args.valgrind or args.valgrind_thread:
+            return  # so many nodes take too long there
+
+        self.stockfish.send_command("setoption name Threads value 4")
+        self.stockfish.send_command("position startpos")
+        self.stockfish.send_command("go nodes 300000")
+        self.stockfish.starts_with("bestmove")
+        self.stockfish.send_command(f"setoption name Threads value {get_threads()}")
+
     def test_ucinewgame_and_startpos_moves(self):
         self.stockfish.send_command("ucinewgame")
         self.stockfish.send_command("position startpos moves e2e4 e7e6")

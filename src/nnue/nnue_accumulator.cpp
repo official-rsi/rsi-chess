@@ -73,6 +73,11 @@ void AccumulatorStack::reset() noexcept {
     size                = 1;
 
     // Also the accumulations of an earlier search, as the network may have changed
+    forget();
+}
+
+// For another network: nothing is computed any more, but the moves are still there
+void AccumulatorStack::forget() noexcept {
     for (auto& st : accumulators)
         st.computedKey.fill(0);
 }

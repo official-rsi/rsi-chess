@@ -2,7 +2,7 @@
 
 **Goal:** Get as much Elo as possible from RSI into Stockfish main, as quickly as possible, while maintaining high code standards.
 
-The patches of the current iteration, sorted by priority, are in the [overview](README.md).
+The [front page](README.md) shows the three patches that the loop proposes next. The overviews hold the rest: [iteration 1](it1.md) and [iteration 0](it0.md).
 
 ## Who does what
 
@@ -14,21 +14,30 @@ The patches of the current iteration, sorted by priority, are in the [overview](
 
 | Branch | Purpose |
 | --- | --- |
-| `main` | The newest state of the loop. Only Viren6 can push to it |
+| `main` | Stockfish main plus the newest version of the loop in one commit. Only Viren6 can push to it |
 | `stockfish-main` | Always in sync with Stockfish main. Use it as the base for patches where needed |
-| `it0-overview` | Overview of this iteration of the loop |
-| `it0-patch0` | Highest-priority patch |
-| `it0-patch1` | Second-highest-priority patch, and so on |
+| `it1-NAME` | A patch that is proposed on the front page, alone and on the newest Stockfish main, with a draft pull request |
+| `it1-commits` | One commit for each change of iteration 1 |
+| `it0-patch0` to `it0-patch28` | The patches of iteration 0, sorted by priority when they were made |
+| `it0-overview`, `it1-overview` | `main` as it was at the end of each iteration |
 
 Viren6 creates the first version of these branches. From there they belong to the maintainers, with feedback from the community. **Maintainers can push to every branch except `main`.**
 
-`main` is updated whenever the loop has a new best version: straight away with the full diff as a single commit and a first overview, later with cleanups and the final overview.
+`main` is updated whenever the loop has a new best version: with the newest Stockfish main, the full diff as a single commit and an overview.
 
-The overview shows how the diff is split into sections and patches, with a link to each branch. It also says which patches are already being tested and names co-authors where applicable.
+## Pick a proposal
+
+The loop always proposes three patches, each in a [draft pull request](https://github.com/official-rsi/rsi-chess/pulls) of its own. Any member can answer there:
+
+- **Test it:** write `make-stockfish-patch` in a comment or a review. Without options the patch gets the tests that its pull request recommends. Everything after that is described below.
+- **Reject it:** close the pull request and say why. The next patch takes its place.
+- **None of the three:** say so in any of them, with a word on what you would rather see.
+
+What you write there decides what is proposed next. Claude reads it every 5 minutes. As long as nobody else pushes to the branch of a proposal, Claude keeps it on the newest Stockfish main with a merge, at most once a day.
 
 ## From a branch to a Stockfish PR
 
-Write `make-stockfish-patch` into the message of the last commit and push the branch:
+Write `make-stockfish-patch` into the message of the last commit and push the branch, or into a comment on a proposal:
 
 ```
 Simplify LMR condition make-stockfish-patch
@@ -45,7 +54,7 @@ Every step shows up as a status of the commit, with a link. If a test fails, the
 
 **For now, a person submits the tests.** Fishtest does not take tests from a program yet, so Viren6 submits them with the values that Claude prepares. You can also do it yourself: Claude finds a test with the right branches, bounds and time control, whoever submitted it, and goes on from there.
 
-If the code is already pushed, add an empty commit: `git commit --allow-empty -m "make-stockfish-patch"`. Claude then takes title and description from the commits below it, or writes them if there are none.
+If the code is already pushed and has no pull request here, add an empty commit: `git commit --allow-empty -m "make-stockfish-patch"`. Claude then takes title and description from the commits below it, or writes them if there are none.
 
 ### Tests that Claude chooses
 
@@ -85,13 +94,13 @@ The tests are `stc`, `ltc`, `vltc`, `vvltc`, `stc-smp` and `ltc-smp`, with the s
 - **A rebase needs no new tests.** Push the rebased branch, tag included, and the run goes on where it was.
 - **A new version starts a new run.** Its commit needs the tag too. Please stop the test of the old version on Fishtest, if one is still running.
 - **To stop a run,** delete the branch, or push it without the tagged commit.
-- **The text in Fishtest's info box** is one line of about ten words that says what the change does. If the title of your commit says it, Claude takes the title. Reasons and data stay in the commit message. A second line thanks the member who pushed the commit: "Thanks to check by: NAME".
-- **Whoever checked a patch becomes a co-author of its PR.** That is every member who pushed a tagged commit for it, next to the authors of the patch.
-- **The text of a PR is short and direct.** Claude shortens commit messages of more than 100 words. To choose the words yourself, write them into the empty commit that asks for the PR. For the patches of the loop (`it0-patch0` and so on) the first line says that they come from an LLM recursive improvement loop.
+- **The text in Fishtest's info box** is one line of about ten words that says what the change does. If the title of your commit says it, Claude takes the title. Reasons and data stay in the commit message. A second line thanks the member who asked for the test: "Thanks to check by: NAME".
+- **Whoever checked a patch becomes a co-author of its PR.** That is every member who asked for its tests, by a tagged commit or a comment, next to the authors of the patch.
+- **The text of a PR is short and direct.** Claude shortens commit messages of more than 100 words. To choose the words yourself, write them into the empty commit that asks for the PR. For the patches of the loop (branches that begin with `it0-` or `it1-`) the first line says that they come from an LLM recursive improvement loop.
 - **No LLM is named as author or co-author of a PR.** Stockfish's maintainers asked for that. Claude leaves such lines out when it opens the PR.
 - **Tests that you ran by hand count too.** Put their links into the commit message.
 - **A patch on top of another one** gets its PR when the other one is in Stockfish.
 - **Claude never force-pushes.** When an open PR gets a new version, its branch gets one more commit.
-- Claude looks for pushes of members of the organisation every 5 minutes. On Fishtest every test still needs the usual approval.
+- Claude looks for pushes and comments of members of the organisation every 5 minutes. On Fishtest every test still needs the usual approval.
 
 [Stockfish's own guidelines](../CONTRIBUTING.md) apply too. New contributors add themselves to `AUTHORS`.

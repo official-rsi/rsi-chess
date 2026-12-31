@@ -80,9 +80,10 @@ void K32H3::write_indices(const std::array<Piece, SQUARE_NB>& oldPieces,
 }
 #endif
 
-// The offsets of all pieces for a given perspective and king position
+// Index of a feature within its block for a given king position and another piece on
+// some square
 
-const std::array<u16, PIECE_NB>& K32H3::piece_offsets(Color perspective, Square ksq) {
+IndexType K32H3::make_index(Color perspective, Square s, Piece pc, Square ksq) {
     alignas(64) static constexpr auto offsets = [] {
         std::array<std::array<u16, PIECE_NB>, COLOR_NB * SQUARE_NB> table{};
         for (int c = 0; c < COLOR_NB; ++c)
@@ -98,45 +99,8 @@ const std::array<u16, PIECE_NB>& K32H3::piece_offsets(Color perspective, Square 
         return table;
     }();
 
-    return offsets[perspective * SQUARE_NB + ksq];
+    return IndexType(s) ^ offsets[perspective * SQUARE_NB + ksq][pc];
 }
-
-// Index of a feature within its block for a given king position and another piece on
-// some square
-
-IndexType K32H3::make_index(Color perspective, Square s, Piece pc, Square ksq) {
-    return IndexType(s) ^ piece_offsets(perspective, ksq)[pc];
-}
-
-#ifdef USE_AVX512ICL
-
-// All changed rows from one vector: no branches on the kind of the move
-void K32H3::list_changed_rows(Color             perspective,
-                              Square            ksq,
-                              const DiffType&   diff,
-                              const WeightType* weights,
-                              RowLists&         lists,
-                              bool              takeBack) {
-    static_assert(sizeof(DirtyPiece) == 7 && offsetof(DirtyPiece, from) == 1
-                  && offsetof(DirtyPiece, to) == 2 && offsetof(DirtyPiece, remove_sq) == 3
-                  && offsetof(DirtyPiece, add_sq) == 4 && offsetof(DirtyPiece, remove_pc) == 5
-                  && offsetof(DirtyPiece, add_pc) == 6 && SQ_NONE == 64);
-
-    // Lanes: from, remove_sq, to, add_sq
-    const __m128i dirty   = _mm_maskz_loadu_epi8(0x7F, &diff);
-    const __m128i squares = _mm_shuffle_epi8(dirty, _mm_set_epi64x(-1, i64(0xFF04FF02FF03FF01)));
-    const __m128i pieces  = _mm_shuffle_epi8(dirty, _mm_set_epi64x(-1, i64(0xFF06FF00FF05FF00)));
-
-    const __m256i table =
-      _mm256_load_si256(reinterpret_cast<const __m256i*>(piece_offsets(perspective, ksq).data()));
-    const __m256i offsets = _mm256_permutexvar_epi16(_mm256_castsi128_si256(pieces), table);
-    const u32     valid   = _mm_testn_epi16_mask(squares, _mm_set1_epi16(SQ_NONE));
-
-    lists.list(weights, _mm_xor_si128(squares, _mm256_castsi256_si128(offsets)),
-               valid & (takeBack ? 0xC : 0x3), valid & (takeBack ? 0x3 : 0xC));
-}
-
-#else
 
 void K32H3::list_changed_rows(Color             perspective,
                               Square            ksq,
@@ -144,36 +108,29 @@ void K32H3::list_changed_rows(Color             perspective,
                               const WeightType* weights,
                               RowLists&         lists,
                               bool              takeBack) {
-    const auto row = [&](Square s, Piece pc) {
-        return RowLists::fetched_row(weights, make_index(perspective, s, pc, ksq));
+    const auto push = [&](Square s, Piece pc, bool add) {
+        lists.push(RowLists::fetched_row(weights, make_index(perspective, s, pc, ksq)),
+                   add != takeBack);
     };
 
-    if (takeBack)
-    {
-        *lists.added++ = row(diff.from, diff.pc);
-        if (diff.to != SQ_NONE)
-            *--lists.removed = row(diff.to, diff.pc);
-        if (diff.remove_sq != SQ_NONE)
-            *lists.added++ = row(diff.remove_sq, diff.remove_pc);
-        if (diff.add_sq != SQ_NONE)
-            *--lists.removed = row(diff.add_sq, diff.add_pc);
-        return;
-    }
-
-    *--lists.removed = row(diff.from, diff.pc);
+    push(diff.from, diff.pc, false);
     if (diff.to != SQ_NONE)
-        *lists.added++ = row(diff.to, diff.pc);
+        push(diff.to, diff.pc, true);
+
     if (diff.remove_sq != SQ_NONE)
-        *--lists.removed = row(diff.remove_sq, diff.remove_pc);
+        push(diff.remove_sq, diff.remove_pc, false);
+
     if (diff.add_sq != SQ_NONE)
-        *lists.added++ = row(diff.add_sq, diff.add_pc);
+        push(diff.add_sq, diff.add_pc, true);
 }
 
-#endif
+int K32H3::block(const Position& pos, Color perspective) {
+    return pos.count<QUEEN>(~perspective) ? 2 : bool(pos.pieces(ROOK, QUEEN));
+}
 
-int K32H3::block(const Position& pos, Color perspective) { return pos.net_block(perspective); }
-
-K32H3::BlockState K32H3::block_state(const Position& pos) { return pos.net_blocks(); }
+K32H3::BlockState K32H3::block_state(const Position& pos) {
+    return {u8(block(pos, WHITE)), u8(block(pos, BLACK))};
+}
 
 bool K32H3::requires_refresh(const DiffType& diff,
                              Color           perspective,

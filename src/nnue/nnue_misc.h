@@ -36,10 +36,9 @@ class Position;
 namespace Eval::NNUE {
 
 struct EvalFile {
-    // Default net name, one of the EvalFileDefaultName* macros defined in evaluate.h
-    std::string_view defaultName = EvalFileDefaultName;
-    // The UCI option that names another one
-    std::string option = "EvalFile";
+    // Default net name, will use one of the EvalFileDefaultName* macros defined
+    // in evaluate.h
+    constexpr static std::string_view defaultName = EvalFileDefaultName;
     // Selected net name, either via uci option or default
     std::optional<std::filesystem::path> current;
 };

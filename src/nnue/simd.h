@@ -46,7 +46,6 @@
 
 #endif
 
-#include "../memory.h"
 #include "../types.h"
 #include "nnue_common.h"
 
@@ -58,23 +57,11 @@ namespace Stockfish::Eval::NNUE::SIMD {
 
 // On x86 with SSSE3 or better, two int8 weight rows can be widened and summed
 // into int16 lanes with one unpack + one maddubs (against a vector of ones)
-// instead of one sign-extension per row. See apply_feature_pair() in
+// instead of one sign-extension per row. See apply_row_pair() in
 // nnue_accumulator.cpp and FeatureTransformer::arrange_weights().
 // Not used on wasm: emscripten emulates maddubs with several instructions.
 #if defined(USE_SSSE3) && !defined(__wasm__)
     #define USE_PAIRED_WIDENING_ADD
-#endif
-
-// LoongArch adds or subtracts the even or the odd bytes of two vectors as 16-bit numbers with one
-// instruction. So two weight rows need as many as one row whose weights are widened first.
-#if defined(USE_LASX) || defined(USE_LSX)
-    #define USE_EVEN_ODD_WIDENING
-#endif
-
-// Without dot product instructions the sparse layer sums up four blocks in 16 bits before it
-// widens them. See AffineTransformSparseInput::propagate_by_fours().
-#if defined(USE_AVX2) && !defined(USE_AVX512) && !defined(USE_VNNI)
-    #define USE_SUMS_OF_FOUR
 #endif
 
 // If vector instructions are enabled, we update and refresh the
@@ -96,15 +83,12 @@ using vec_i8_t = __m256i;
     #define vec_max_16(a, b) _mm512_max_epi16(a, b)
     #define vec_min_16(a, b) _mm512_min_epi16(a, b)
     #define vec_slli_16(a, b) _mm512_slli_epi16(a, b)
-    #define vec_srai_16(a, b) _mm512_srai_epi16(a, b)
     // Inverse permuted at load time
     #define vec_packus_16(a, b) _mm512_packus_epi16(a, b)
-    #define vec_set_8(a) _mm512_set1_epi8(a)
     #define vec_unpacklo_8(a, b) _mm512_unpacklo_epi8(a, b)
     #define vec_unpackhi_8(a, b) _mm512_unpackhi_epi8(a, b)
     #define vec_maddubs_16(a, b) _mm512_maddubs_epi16(a, b)
     #define vec_broadcast_32(a) _mm512_set1_epi32(a)
-    #define vec_xor(a, b) _mm512_xor_si512(a, b)
 
     #define vec_nnz(a) _mm512_cmpgt_epi32_mask(a, _mm512_setzero_si512())
 
@@ -125,15 +109,12 @@ using vec_i8_t = __m128i;
     #define vec_max_16(a, b) _mm256_max_epi16(a, b)
     #define vec_min_16(a, b) _mm256_min_epi16(a, b)
     #define vec_slli_16(a, b) _mm256_slli_epi16(a, b)
-    #define vec_srai_16(a, b) _mm256_srai_epi16(a, b)
     // Inverse permuted at load time
     #define vec_packus_16(a, b) _mm256_packus_epi16(a, b)
-    #define vec_set_8(a) _mm256_set1_epi8(a)
     #define vec_unpacklo_8(a, b) _mm256_unpacklo_epi8(a, b)
     #define vec_unpackhi_8(a, b) _mm256_unpackhi_epi8(a, b)
     #define vec_maddubs_16(a, b) _mm256_maddubs_epi16(a, b)
     #define vec_broadcast_32(a) _mm256_set1_epi32(a)
-    #define vec_xor(a, b) _mm256_xor_si256(a, b)
 
     #define vec_nnz(a) \
         _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpgt_epi32(a, _mm256_setzero_si256())))
@@ -154,12 +135,9 @@ using vec_i8_t = u64;
     #define vec_max_16(a, b) _mm_max_epi16(a, b)
     #define vec_min_16(a, b) _mm_min_epi16(a, b)
     #define vec_slli_16(a, b) _mm_slli_epi16(a, b)
-    #define vec_srai_16(a, b) _mm_srai_epi16(a, b)
     #define vec_packus_16(a, b) _mm_packus_epi16(a, b)
-    #define vec_set_8(a) _mm_set1_epi8(a)
     #define vec_unpacklo_8(a, b) _mm_unpacklo_epi8(a, b)
     #define vec_unpackhi_8(a, b) _mm_unpackhi_epi8(a, b)
-    #define vec_xor(a, b) _mm_xor_si128(a, b)
 
     #ifdef USE_SSSE3
         #define vec_maddubs_16(a, b) _mm_maddubs_epi16(a, b)
@@ -262,11 +240,6 @@ inline __m256i lasx_packus_32(__m256i a, __m256i b) {
     #define vec_packus_16(a, b) lasx_packus_16(a, b)
     #define vec_nnz(a) lasx_vec_nnz(a)
     #define vec_convert_8_16(a) lasx_cvtepi8_epi16(a)
-    #define vec_set_8(a) __lasx_xvreplgr2vr_b(a)
-    #define vec_subw_even(a, b) __lasx_xvsubwev_h_b(a, b)
-    #define vec_subw_odd(a, b) __lasx_xvsubwod_h_b(a, b)
-    #define vec_maddw_even(acc, a, b) __lasx_xvmaddwev_h_b(acc, a, b)
-    #define vec_maddw_odd(acc, a, b) __lasx_xvmaddwod_h_b(acc, a, b)
     #define vec_mulhi_8 __lasx_xvmuh_bu
     #define vec_srli_8 __lasx_xvsrli_b
 
@@ -340,12 +313,6 @@ inline __m128i vec_convert_8_16(u64 x) {
     __m128i v = __lsx_vldrepl_d(reinterpret_cast<const void*>(&x), 0);
     return __lsx_vsllwil_h_b(v, 0);
 }
-
-    #define vec_set_8(a) __lsx_vreplgr2vr_b(a)
-    #define vec_subw_even(a, b) __lsx_vsubwev_h_b(a, b)
-    #define vec_subw_odd(a, b) __lsx_vsubwod_h_b(a, b)
-    #define vec_maddw_even(acc, a, b) __lsx_vmaddwev_h_b(acc, a, b)
-    #define vec_maddw_odd(acc, a, b) __lsx_vmaddwod_h_b(acc, a, b)
 
     #define vec_mulhi_8 __lsx_vmuh_bu
     #define vec_srli_8 __lsx_vsrli_b
@@ -429,26 +396,6 @@ static_assert(MaxChunkSize == sizeof(vec_t), "MaxChunkSize must equal one vector
 dotprod_m128_add_dpbusd_epi32(int32x4_t& acc, int8x16_t a, int8x16_t b) {
 
     acc = vdotq_s32(acc, a, b);
-}
-
-// Loads four bytes for a dot product with an element. Spreading them over the vector would keep one
-// of the vector units busy as well, on most cores of ARM. Clang does it all the same if it knows
-// what is loaded, and GCC inserts them into a vector of zeros.
-[[maybe_unused]] static int8x16_t dotprod_m128_load_32(const u8* bytes) {
-
-    #ifdef __GNUC__
-    int8x16_t in;
-    asm("ldr %s0, %1" : "=w"(in) : "m"(*reinterpret_cast<const u8(*)[4]>(bytes)));
-    return in;
-    #else
-    return vreinterpretq_s8_u32(vdupq_n_u32(load_as<u32>(bytes)));
-    #endif
-}
-
-[[maybe_unused]] static void
-dotprod_m128_add_element_epi32(int32x4_t& acc, int8x16_t a, int8x16_t b) {
-
-    acc = vdotq_laneq_s32(acc, b, a, 0);
 }
 #endif
 

@@ -152,7 +152,7 @@ ifeq ($(ARCH),)
 endif
 
 ifeq ($(ARCH), native)
-   override ARCH := $(shell "$(SHELL)" ../scripts/get_native_properties.sh | cut -d " " -f 1)
+   override ARCH := $(shell CXX='$(CXX)' COMPCXX='$(COMPCXX)' "$(SHELL)" ../scripts/get_native_properties.sh | cut -d " " -f 1)
 endif
 
 # explicitly check for the list of supported architectures (as listed with make help),
@@ -281,9 +281,6 @@ ifeq ($(findstring -bmi2,$(ARCH)),-bmi2)
 	pext = yes
 endif
 
-# The CPUs with AVX-512 and without VNNI, Skylake servers and Skylake-X, get the 256-bit code: with
-# both threads of a core busy, a single 512-bit instruction among the multiplications lowers the clock
-# of the core by an eighth.
 ifeq ($(findstring -avx512,$(ARCH)),-avx512)
 	popcnt = yes
 	sse = yes
@@ -292,6 +289,7 @@ ifeq ($(findstring -avx512,$(ARCH)),-avx512)
 	sse41 = yes
 	avx2 = yes
 	pext = yes
+	avx512 = yes
 endif
 
 ifeq ($(findstring -vnni512,$(ARCH)),-vnni512)
@@ -732,12 +730,12 @@ ifeq ($(optimize),yes)
 		endif
 	endif
 
-	# Most Linux toolchains build position independent executables by default, with calls to
-	# the C library through a table and landing pads for indirect jumps. Without that, lookup
-	# tables are indexed directly, like with -mdynamic-no-pic above. Android requires PIE.
+	# Most Linux toolchains build position independent executables by default. Without
+	# that, lookup tables are indexed directly, like with -mdynamic-no-pic above.
+	# Android requires PIE.
 	ifeq ($(TARGET_KERNEL)-$(arch),Linux-x86_64)
 		ifeq ($(filter Android,$(OS))$(filter yes,$(target_windows)),)
-			CXXFLAGS += -fno-pie -fcf-protection=none -fno-plt
+			CXXFLAGS += -fno-pie
 			LDFLAGS += -no-pie
 		endif
 	endif
@@ -947,6 +945,7 @@ ifeq ($(debug),no)
 # GCC on some systems.
 	else ifeq ($(comp),gcc)
 		ifeq ($(gccisclang),)
+			lto_jobs := jobserver
 			# lto-partition=balanced is much faster on multi-core systems and
 			# has not been observed to reduce performance for gcc > 13.
 			# It is however not compatible with universal builds.
@@ -956,8 +955,12 @@ ifeq ($(debug),no)
 				CXXFLAGS += -flto -flto-partition=one
 			else
 				CXXFLAGS += -flto -flto-partition=balanced
+				# Native GCC may not be able to use the MSYS2 make jobserver.
+				ifneq ($(filter MINGW64_NT-%,$(KERNEL)),)
+					lto_jobs := auto
+				endif
 			endif
-			LDFLAGS += $(CXXFLAGS) -flto=jobserver
+			LDFLAGS += $(CXXFLAGS) -flto=$(lto_jobs)
 		else
 			CXXFLAGS += -flto=full
 			LDFLAGS += $(CXXFLAGS)
@@ -1213,7 +1216,7 @@ universalclean:
 # cannot unlink; rmdir unlinks it without following it. No-op elsewhere.
 	@find "$(TEMP_DIR)" -type l -exec rmdir {} + 2>/dev/null || true
 	@rm -rf "$(TEMP_DIR)"
-	@rm -f universal/network_dump.inc universal/network_dump[234].inc
+	@rm -f universal/network_dump.inc
 
 # evaluation network (nnue)
 net:
@@ -1417,7 +1420,7 @@ endif
 
 ifeq ($(UNIVERSAL_BUILD),false)
   ifneq ($(UNIVERSAL_SLICE),true)
-    network_file = $(if $(filter -DNNUE_EMBEDDING_OFF -DNNUE_EMBEDDING_OFF=%,$(CPPFLAGS) $(CXXFLAGS)),,$(shell sed -n 's/^$(pound)define EvalFileDefaultName[234]\{0,1\} "\(nn-[0-9a-f]*\.nnue\)".*/\1/p' evaluate.h))
+    network_file = $(if $(filter -DNNUE_EMBEDDING_OFF -DNNUE_EMBEDDING_OFF=%,$(CPPFLAGS) $(CXXFLAGS)),,$(shell sed -n 's/^$(pound)define EvalFileDefaultName "\(nn-[0-9a-f]*\.nnue\)".*/\1/p' evaluate.h))
 network.o nnue/network.o: $$(wildcard $$(network_file))
   endif
 endif
@@ -1547,7 +1550,7 @@ profile-build: UOBJ_TGT := universal-object-pgo
 profile-build: $(UNIVERSAL_EXE)
 
 # Download nnue files once in src/ (reused by every sub-arch via --embed-dir).
-$(NET_SENTINEL): | $(TEMP_DIR)
+$(NET_SENTINEL): evaluate.h | $(TEMP_DIR)
 	@cd "$(CURDIR)" && "$(SHELL)" ../scripts/net.sh $(EMBED_DIR_SUPPORTED)
 	@touch $@
 
@@ -1562,7 +1565,7 @@ $(UNIVERSAL_ENTRY_OBJ): $(UNIVERSAL_ENTRY_SRC) $$(call check_force,$$(call cmd_r
 # Symlink tracked top-level items from src/ into temp_builds/<arch>/.
 slice_links = $(addprefix $(@D)/,$(TRACKED_TOP))
 missing_slice_links = $(filter-out $(wildcard $(slice_links)),$(slice_links))
-$(TEMP_DIR)/%/.setup: Makefile $$(if $$(missing_slice_links),FORCE) | $(TEMP_DIR)
+$(TEMP_DIR)/%/.setup: Makefile $(SRCS) $(HEADERS) $$(if $$(missing_slice_links),FORCE) | $(TEMP_DIR)
 	@if [ -d "$(@D)" ]; then \
 		find "$(@D)" -type l -exec rmdir {} + 2>/dev/null || true; \
 		rm -rf "$(@D)"; \

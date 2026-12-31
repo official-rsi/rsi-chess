@@ -29,9 +29,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#include <cstring>
 
-#include "evaluate.h"
 #include "history.h"
 #include "misc.h"
 #include "nnue/nnue_accumulator.h"
@@ -66,47 +64,20 @@ struct RootPVMoves: public std::vector<Move> {
     RootPVMoves() { reserve(MAX_PLY); }
 };
 
-struct PVMoves {
-    Move  moves[MAX_PLY + 1];
-    usize length = 0;
-
-    Move*       begin() { return moves; }
-    const Move* begin() const { return moves; }
-    Move*       end() { return moves + length; }
-    const Move* end() const { return moves + length; }
-
-    Move&       operator[](usize index) { return moves[index]; }
-    const Move& operator[](usize index) const { return moves[index]; }
-
-    bool  empty() const { return length == 0; }
-    usize size() const { return length; }
-
-    void clear() { length = 0; }
-
-    void push_back(Move move) {
-        assert(length < MAX_PLY + 1);
-        moves[length++] = move;
-    }
-
-    void resize(usize newSize) {
-        assert(newSize <= length);
-        length = newSize;
-    }
-
+struct PVMoves: public ValueList<Move, MAX_PLY + 1> {
     void update(Move move, const PVMoves* childPv) {
-        assert(childPv == nullptr || childPv->size() <= MAX_PLY);
-        length = childPv ? childPv->length : 0;
+        clear();
+        push_back(move);
 
         if (childPv)
-            std::memcpy(moves + 1, childPv->moves, length * sizeof(Move));
-
-        moves[0] = move;
-        ++length;
+            append(childPv->begin(), childPv->end());
     }
 
     PVMoves& operator=(const RootPVMoves& rhs) {
-        length = std::min(rhs.size(), usize(MAX_PLY));
-        std::memcpy(moves, rhs.data(), length * sizeof(Move));
+        const usize newSize = std::min(rhs.size(), usize(MAX_PLY));
+
+        clear();
+        append(rhs.data(), rhs.data() + newSize);
         return *this;
     }
 };
@@ -114,30 +85,26 @@ struct PVMoves {
 // Stack struct keeps track of the information we need to remember from nodes
 // shallower and deeper in the tree during the search. Each search thread has
 // its own array of Stack objects, indexed by the current ply.
-struct alignas(64) Stack {
+struct Stack {
     PVMoves*                  pv;
     PieceToHistory*           continuationHistory;
     PieceToCorrectionHistory* continuationCorrectionHistory;
     CaptureHistoryEntry*      captureEntry;
+    int                       ply;
     Move                      currentMove;
     Move                      excludedMove;
     Value                     staticEval;
     int                       statScore;
-    Value                     evalRecord;
-    u16                       cutoffCnt;
-    i16                       ply;
-    i16                       moveCount;
-    i16                       reduction;
-    i16                       priorNMPFailHigh;
+    int                       moveCount;
     bool                      inCheck;
     bool                      ttPv;
     bool                      ttHit;
     bool                      followPV;
-    bool                      bestFromTheBack;
-    bool                      singular;
+    int                       cutoffCnt;
+    int                       reduction;
+    int                       priorNMPFailHigh;
+    Value                     evalRecord;
 };
-
-static_assert(sizeof(Stack) == 64);
 
 
 // RootMove struct is used for moves at the root of the tree. For each root move
@@ -201,30 +168,25 @@ struct LimitsType {
 };
 
 
-// The first network and the others that several threads use, too. Where one of these is missing the
-// first one stands in its place.
-using Networks =
-  std::array<const LazyNumaReplicatedSystemWide<Eval::NNUE::Network>*, Eval::NetCount>;
-
 // The UCI stores the uci options, thread pool, and transposition table.
 // This struct is used to easily forward data to the Search::Worker class.
 struct SharedState {
-    SharedState(const OptionsMap&                     optionsMap,
-                ThreadPool&                           threadPool,
-                TranspositionTable&                   transpositionTable,
-                std::map<NumaIndex, SharedHistories>& sharedHists,
-                const Networks&                       nets) :
+    SharedState(const OptionsMap&                                        optionsMap,
+                ThreadPool&                                              threadPool,
+                TranspositionTable&                                      transpositionTable,
+                std::map<NumaIndex, SharedHistories>&                    sharedHists,
+                const LazyNumaReplicatedSystemWide<Eval::NNUE::Network>& net) :
         options(optionsMap),
         threads(threadPool),
         tt(transpositionTable),
         sharedHistories(sharedHists),
-        networks(nets) {}
+        network(net) {}
 
-    const OptionsMap&                     options;
-    ThreadPool&                           threads;
-    TranspositionTable&                   tt;
-    std::map<NumaIndex, SharedHistories>& sharedHistories;
-    const Networks                        networks;
+    const OptionsMap&                                        options;
+    ThreadPool&                                              threads;
+    TranspositionTable&                                      tt;
+    std::map<NumaIndex, SharedHistories>&                    sharedHistories;
+    const LazyNumaReplicatedSystemWide<Eval::NNUE::Network>& network;
 };
 
 class Worker;
@@ -315,11 +277,10 @@ class SearchManager {
     Stockfish::TimeManagement tm;
     double                    originalTimeAdjust;
     int                       callsCnt;
-    std::atomic_bool          ponder;
+    std::atomic_bool          ponder = false;
 
     std::array<Value, 4> iterValue;
     double               previousTimeReduction;
-    Value                bestPreviousScore;
     Value                bestPreviousAverageScore;
     bool                 stopOnPonderhit;
 
@@ -344,21 +305,17 @@ class Worker {
     bool is_mainthread() const { return threadIdx == 0; }
 
     void ensure_network_replicated();
-    void follow_cpu();
 
     // Public because they need to be updatable by the stats
     ButterflyHistory mainHistory;
     LowPlyHistory    lowPlyHistory;
 
-    CapturePieceToHistory captureHistory;
+    CapturePieceToHistory         captureHistory;
+    ContinuationCorrectionHistory continuationCorrectionHistory;
 
-    alignas(64) TTMoveHistory ttMoveHistory;
-    SharedHistories&               sharedHistory;
-    ContinuationCorrectionHistory& continuationCorrectionHistory;
-
-    // The set for the L3 cache on which the thread runs, for the histories of moves
-    SharedHistories* moveHistories;
-    ContinuationHistory (*continuationHistory)[2][2];
+    TTMoveHistory    ttMoveHistory;
+    SharedHistories& sharedHistory;
+    ContinuationHistory (&continuationHistory)[2][2];
 
    private:
     bool iterative_deepening();
@@ -366,7 +323,6 @@ class Worker {
 
     void
     do_move(Position& pos, const Move move, const bool givesCheck, const bool capture, Stack& ss);
-    void prefetch_entry(const Position& pos, const Move move) const;
     void do_null_move(Position& pos, Stack* const ss);
     void undo_move(Position& pos, const Move move);
     void undo_null_move(Position& pos);
@@ -390,80 +346,38 @@ class Worker {
     }
 
     TimePoint elapsed() const;
-    bool      aborted() const;
-    void      look_for_better_move();
 
     Value evaluate(const Position&);
-    void  change_network(int net);
 
-    // What every node reads comes first, in the cache line of sharedHistory and the next one
-    RelaxedAtomic<u64>  nodes;
-    ThreadPool&         threads;
-    TranspositionTable& tt;
-    usize               threadIdx;
-    int                 currentNet = 0;
+    LimitsType limits;
 
-    // PV nodes on the way to this one whose first move this thread is still searching, from four
-    // threads on. If another thread proves a better move there, the node at restartPly begins anew
-    // with it.
-    struct OpenNode {
-        Key   key;
-        Value alpha;
-        Depth depth;
-        Move  move;
-        int   ply;
-    };
-    int  openCount = 0, restartPly = 0;
-    bool restarted = false;
+    usize              pvIdx, pvLast;
+    RelaxedAtomic<u64> nodes, tbHits, bestMoveChanges;
+    int                selDepth, nmpMinPly;
 
-    // Number of nodes from which the next look is due, and the same for every node to read: all ones
-    // while there is nothing to look for
-    u64 nextLook = 0, lookFrom = NEVER;
+    Position  rootPos;
+    RootMoves rootMoves;
+    Depth     rootDepth;
+    bool      seekMate = false;
 
-    // What every node reads to see whether the search was aborted: the flag of all threads, or one
-    // that is always set while the node at restartPly has not begun anew yet
-    static constexpr u64                 NEVER = ~u64(0);
-    static inline const std::atomic_bool RESTART{true};
-    const std::atomic_bool*              stopFlag;
+    PVMoves lastIterationIdxPV;
 
-    OpenNode openNodes[MAX_PLY];
+    usize                     threadIdx, numaThreadIdx, numaTotal;
+    NumaReplicatedAccessToken numaAccessToken;
 
     // The main thread has a SearchManager, the others have a nullptr
     std::unique_ptr<SearchManager> manager;
 
     Tablebases::Config tbConfig;
-    int                selDepth, nmpMinPly;
-    Depth              rootDepth;
-    bool               seekMate = false;
 
-    // First root move as it stands, also in the middle of an iteration: the clock counts the threads
-    RelaxedAtomic<Move> bestMoveNow;
+    const OptionsMap&                                        options;
+    ThreadPool&                                              threads;
+    TranspositionTable&                                      tt;
+    const LazyNumaReplicatedSystemWide<Eval::NNUE::Network>& network;
 
-    usize              pvIdx, pvLast;
-    RelaxedAtomic<u64> tbHits, bestMoveChanges;
-
-    LimitsType limits;
-    RootMoves  rootMoves;
-    Position   rootPos;
-    PVMoves    lastIterationIdxPV;
-
-    usize                     numaThreadIdx, numaTotal;
-    NumaReplicatedAccessToken numaAccessToken;
-
-    const OptionsMap& options;
-
-    // The sets of shared histories, by NUMA node or, if the threads are not bound, by L3 caches
-    std::map<NumaIndex, SharedHistories>& sharedHistories;
-
-    const Networks networks;
-
-    // The replica nearest to this thread, so that evaluate() needs no lookup
-    const Eval::NNUE::Network* localNetwork;
-
-    // Used by NNUE. Every network has a refresh table of its own, which is still of use when the
-    // network comes back.
-    Eval::NNUE::AccumulatorStack                              accumulatorStack;
-    std::array<Eval::NNUE::AccumulatorCaches, Eval::NetCount> refreshTables;
+    // Used by NNUE
+    Eval::NNUE::AccumulatorStack  accumulatorStack;
+    Eval::NNUE::AccumulatorCaches refreshTable;
 
     friend class Stockfish::ThreadPool;
     friend class SearchManager;

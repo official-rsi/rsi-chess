@@ -19,7 +19,6 @@
 #ifndef ENGINE_H_INCLUDED
 #define ENGINE_H_INCLUDED
 
-#include <array>
 #include <functional>
 #include <filesystem>
 #include <map>
@@ -97,7 +96,7 @@ class Engine {
     // network related
 
     void                              verify_network() const;
-    LargePagePtr<Eval::NNUE::Network> get_default_network(Eval::NNUE::EvalFile& evalFile);
+    LargePagePtr<Eval::NNUE::Network> get_default_network();
     void                              load_network(const std::filesystem::path& file);
     void save_network(const std::optional<std::filesystem::path>& file);
 
@@ -120,7 +119,11 @@ class Engine {
     std::string                          thread_binding_information_as_string() const;
 
    private:
-    LazyNumaReplicatedSystemWide<Eval::NNUE::Network> load_default_network(Eval::NNUE::EvalFile&);
+    LazyNumaReplicatedSystemWide<Eval::NNUE::Network> load_default_network();
+
+    // Wait for the search to finish, but first stop one that only 'stop' can end:
+    // the caller is the thread that reads the commands, 'stop' included
+    void finish_search();
 
     const std::filesystem::path binaryDirectory;
 
@@ -133,19 +136,9 @@ class Engine {
     TranspositionTable                                tt;
     Eval::NNUE::EvalFile                              networkFile;
     LazyNumaReplicatedSystemWide<Eval::NNUE::Network> network;
-
-    // The nets that several threads use for a part of the time, loaded as soon as there are so many
-    struct OtherNetwork {
-        std::string                                                        name;
-        Eval::NNUE::EvalFile                                               file;
-        std::unique_ptr<LazyNumaReplicatedSystemWide<Eval::NNUE::Network>> network = nullptr;
-    };
-    std::array<OtherNetwork, Eval::NetCount - 1> otherNetworks;
-
-    bool uses_other_networks() const;
-    void load_other_network(OtherNetwork&);
-
     bool dirty;  // have histories and tt been modified since the last clear?
+    // does the last search end without 'stop'?
+    bool searchIsBounded = true;
 
     Search::SearchManager::UpdateContext  updateContext;
     std::function<void(std::string_view)> onVerifyNetwork;

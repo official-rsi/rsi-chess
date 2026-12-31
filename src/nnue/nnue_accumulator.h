@@ -29,6 +29,7 @@
 #include "../misc.h"
 #include "nnue_architecture.h"
 #include "nnue_common.h"
+#include "nnz_helper.h"
 
 namespace Stockfish {
 class Position;
@@ -52,6 +53,9 @@ struct alignas(CacheLineSize) Accumulator {
 // This idea was first described by Luecx (author of Koivisto) and
 // is commonly referred to as "Finny Tables".
 struct AccumulatorCaches {
+    // To be cleared before the first use
+    AccumulatorCaches() = default;
+
     template<typename Network>
     AccumulatorCaches(const Network& network) {
         clear(network);
@@ -91,8 +95,8 @@ struct AccumulatorState: public Accumulator, Dirties {
     PSQFeatureSet::BlockState blockBefore;
 
     // The position that the accumulation of each side was last computed for. It may be the current
-    // one without an update: when a move is searched again with more depth or an open window, it is
-    // often still the last one that was tried at this ply.
+    // one without an update: when a search is repeated with more depth, its first move is often
+    // the last one that was tried at this ply before.
     std::array<Key, COLOR_NB> computedKey;
 
     bool computed(Color perspective) const { return computedKey[perspective] == key; }
@@ -103,10 +107,12 @@ class AccumulatorStack {
    public:
     static constexpr usize MaxSize = MAX_PLY + 1;
 
-    AccumulatorStack() noexcept { reset(); }
+    AccumulatorStack() noexcept { clear(); }
 
     [[nodiscard]] const AccumulatorState& latest() const noexcept;
 
+    void     clear() noexcept;
+    void     forget() noexcept;
     void     reset() noexcept;
     Dirties& push(const Position& pos) noexcept;
     void     pop() noexcept;
@@ -115,6 +121,13 @@ class AccumulatorStack {
                   const FeatureTransformer& featureTransformer,
                   // Silence spurious warning on GCC 10
                   [[maybe_unused]] AccumulatorCaches& cache) noexcept;
+
+    // What the feature transformer makes of the latest accumulator. For one evaluation only, but
+    // on the call stack it would lie in other cache lines at every depth of the search.
+    struct {
+        alignas(CacheLineSize) TransformedFeatureType features[L1];
+        NNZInfo<L1> nnzInfo;
+    } transformed;
 
    private:
     [[nodiscard]] AccumulatorState& mut_latest() noexcept;

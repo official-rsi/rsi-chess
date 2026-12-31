@@ -137,7 +137,7 @@ void PP_3Wide::list_active_rows(Color                   perspective,
     const Bitboard black = pos.pieces(BLACK, PAWN);
 
     for_each_pair(perspective, pos.square<KING>(perspective), white | black, white, black,
-                  [&](IndexType index) { lists.push(RowLists::row(weights, index), true); });
+                  [&](IndexType index) { *lists.added++ = RowLists::fetched_row(weights, index); });
 }
 
 void PP_3Wide::list_changed_rows(Color                   perspective,
@@ -146,20 +146,20 @@ void PP_3Wide::list_changed_rows(Color                   perspective,
                                  const ThreatWeightType* weights,
                                  RowLists&               lists,
                                  bool                    takeBack) {
-    const auto& before = diff.before;
-    const auto& after  = diff.after;
+    const auto& before = takeBack ? diff.after : diff.before;
+    const auto& after  = takeBack ? diff.before : diff.after;
 
     if (before[WHITE] == after[WHITE] && before[BLACK] == after[BLACK])
         return;
 
-    for_each_pair(
-      perspective, ksq, (after[WHITE] & ~before[WHITE]) | (after[BLACK] & ~before[BLACK]),
-      after[WHITE], after[BLACK],
-      [&](IndexType index) { lists.push(RowLists::fetched_row(weights, index), !takeBack); });
-    for_each_pair(
-      perspective, ksq, (before[WHITE] & ~after[WHITE]) | (before[BLACK] & ~after[BLACK]),
-      before[WHITE], before[BLACK],
-      [&](IndexType index) { lists.push(RowLists::fetched_row(weights, index), takeBack); });
+    const auto row = [&](IndexType index) { return RowLists::fetched_row<true>(weights, index); };
+
+    for_each_pair(perspective, ksq,
+                  (after[WHITE] & ~before[WHITE]) | (after[BLACK] & ~before[BLACK]), after[WHITE],
+                  after[BLACK], [&](IndexType index) { *lists.added++ = row(index); });
+    for_each_pair(perspective, ksq,
+                  (before[WHITE] & ~after[WHITE]) | (before[BLACK] & ~after[BLACK]), before[WHITE],
+                  before[BLACK], [&](IndexType index) { *--lists.removed = row(index); });
 }
 
 }  // namespace Stockfish::Eval::NNUE::Features

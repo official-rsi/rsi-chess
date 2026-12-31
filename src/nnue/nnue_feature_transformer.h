@@ -116,6 +116,9 @@ class FeatureTransformer {
 #endif
     }();
 
+    static constexpr std::array<usize, 16> EvenOddOrder = {0, 8,  1, 9,  2, 10, 3, 11,
+                                                           4, 12, 5, 13, 6, 14, 7, 15};
+
     static constexpr u32 combine_hash(std::initializer_list<u32> hashes) {
         u32 hash = 0;
         for (const auto component_hash : hashes)
@@ -139,15 +142,19 @@ class FeatureTransformer {
     }
 
     // With USE_PAIRED_WIDENING_ADD the unpack step is the inverse of the packus
-    // step, so we don't need to permute the weights at all. But maddubs wants
-    // unsigned weights: store them with an offset of 128.
+    // step, so we don't need to permute the weights at all. But maddubs wants unsigned
+    // weights: store them with an offset of 128.
+    // With USE_EVEN_ODD_WIDENING the even bytes of a vector of weights are added to the first
+    // of two vectors that are packed later on, the odd bytes to the second.
     template<typename T, usize N>
     static void arrange_weights(std::array<T, N>& values) {
-#if !defined(USE_PAIRED_WIDENING_ADD)
+#if defined(USE_EVEN_ODD_WIDENING)
+        permute<1, EvenOddOrder>(values);
+#elif !defined(USE_PAIRED_WIDENING_ADD)
         permute<8, PackusEpi16Order>(values);
 #else
         for (auto& value : values)
-            value ^= -128;
+            value = T(value ^ -128);
 #endif
     }
 
@@ -237,37 +244,32 @@ class FeatureTransformer {
         accumulatorStack.evaluate(pos, *this, cache);
         const auto& accumulatorState = accumulatorStack.latest();
 
-        const Color perspectives[2] = {pos.side_to_move(), ~pos.side_to_move()};
-        const auto& accumulation    = accumulatorState.accumulation;
-
-        for (IndexType p = 0; p < 2; ++p)
-            transform_perspective(accumulation[perspectives[p]], output, p, nnzInfo);
-    }
-
-   private:
-    static void transform_perspective(const std::array<i16, HalfDimensions>&      accumulation,
-                                      OutputType*                                 output,
-                                      IndexType                                   perspective,
-                                      [[maybe_unused]] NNZInfo<OutputDimensions>& nnzInfo) {
-
-        using namespace SIMD;
-        const IndexType offset = (HalfDimensions / 2) * perspective;
+        const Color us           = pos.side_to_move();
+        const auto& accumulation = accumulatorState.accumulation;
 
 #if defined(VECTOR)
 
-        [[maybe_unused]] auto cursor = nnzInfo.make_cursor(perspective);
+        using namespace SIMD;
+
+        // The outputs of the side to move come first
+        [[maybe_unused]] auto cursor = nnzInfo.make_cursor(false);
 
         constexpr IndexType OutputChunkSize = MaxChunkSize;
         static_assert((HalfDimensions / 2) % OutputChunkSize == 0);
         constexpr IndexType NumOutputChunks = HalfDimensions / 2 / OutputChunkSize;
 
+    #if (USE_NEON >= 8)
+        constexpr IndexType Step = 8;  // vectors of outputs that are made at a time
+    #else
+        constexpr IndexType Step = 2;
+    #endif
+        static_assert(NumOutputChunks % Step == 0);
+
         [[maybe_unused]] const vec_t   Zero  = vec_zero();
         [[maybe_unused]] const vec_t   FtMax = vec_set_16(FtMaxVal);
         [[maybe_unused]] constexpr int shift = 7;
 
-        const vec_t* in0 = reinterpret_cast<const vec_t*>(&accumulation[0]);
-        const vec_t* in1 = reinterpret_cast<const vec_t*>(&accumulation[HalfDimensions / 2]);
-        vec_t*       out = reinterpret_cast<vec_t*>(output + offset);
+        vec_t* out = reinterpret_cast<vec_t*>(output);
 
         // Per the NNUE architecture, here we want to multiply pairs of
         // clipped elements and divide the product by 512. To do this,
@@ -301,65 +303,101 @@ class FeatureTransformer {
         // value left by 7, and perform mulhi, which shifts the product
         // right by 16 bits, then we will net a right shift of 9 bits.
 
-        for (IndexType j = 0; j < NumOutputChunks; j += 2)
+        // One rolled loop for each side: the straight code of eight copies costs more time in
+        // misses of the instruction cache than the few jumps do.
+        for (Color c : {us, ~us})
         {
-            vec_t packed[2];
-            UNROLLED_FOR (IndexType k = 0; k < 2; ++k)
+            const vec_t*       in0 = reinterpret_cast<const vec_t*>(accumulation[c].data());
+            const vec_t*       in1 = in0 + 2 * NumOutputChunks;
+            const vec_t* const end = out + NumOutputChunks;
+
+            do
             {
-                const IndexType i = (j + k) * 2;
+    #if defined(__GNUC__)
+                // Three addresses that move on: compilers would rather have one index for all
+                // of them, which they multiply and add again for every vector
+                asm("" : "+r"(in0), "+r"(in1), "+r"(out));
+    #endif
+                vec_t packed[Step];
+                UNROLLED_FOR (IndexType k = 0; k < Step; ++k)
+                {
+                    static_assert(FtMaxVal == 255);
 
-                vec_t acc0a = in0[i + 0];
-                vec_t acc0b = in0[i + 1];
-                vec_t acc1a = in1[i + 0];
-                vec_t acc1b = in1[i + 1];
-
-                static_assert(FtMaxVal == 255);
+                    const vec_t acc0a = in0[2 * k];
+                    const vec_t acc0b = in0[2 * k + 1];
+                    const vec_t acc1a = in1[2 * k];
+                    const vec_t acc1b = in1[2 * k + 1];
 
     #if defined(USE_NEON)
-                uint16x8_t mul0 = vmull_u8(vqmovun_s16(acc0a), vqmovun_s16(acc1a));
-                uint16x8_t mul1 = vmull_u8(vqmovun_s16(acc0b), vqmovun_s16(acc1b));
+                    uint16x8_t mul0 = vmull_u8(vqmovun_s16(acc0a), vqmovun_s16(acc1a));
+                    uint16x8_t mul1 = vmull_u8(vqmovun_s16(acc0b), vqmovun_s16(acc1b));
 
-                uint8x16x2_t uzp = vuzpq_u8(vreinterpretq_u8_u16(mul0), vreinterpretq_u8_u16(mul1));
-                uint8x16_t   pab = vshrq_n_u8(uzp.val[1], 1);
-                vec_t        result = reinterpret_cast<vec_t>(pab);
+                    uint8x16x2_t uzp =
+                      vuzpq_u8(vreinterpretq_u8_u16(mul0), vreinterpretq_u8_u16(mul1));
+                    vec_t result = vreinterpretq_s16_u8(vshrq_n_u8(uzp.val[1], 1));
     #elif defined(USE_LSX) || defined(USE_LASX)
-                vec_t pa = vec_packus_16(acc0a, acc0b);
-                vec_t pb = vec_packus_16(acc1a, acc1b);
+                    vec_t pa = vec_packus_16(acc0a, acc0b);
+                    vec_t pb = vec_packus_16(acc1a, acc1b);
 
-                vec_t hi     = vec_mulhi_8(pa, pb);
-                vec_t result = vec_srli_8(hi, 1);
+                    vec_t hi     = vec_mulhi_8(pa, pb);
+                    vec_t result = vec_srli_8(hi, 1);
     #elif defined(__wasm__)
-                // _mm_mulhi_epi16 is lowered to 32-bit multiplies, so we take
-                // a similar approach as the NEON path.
-                vec_t mul0 = vec_packus_16(acc0a, acc0b);
-                vec_t mul1 = vec_packus_16(acc1a, acc1b);
+                    // _mm_mulhi_epi16 is lowered to 32-bit multiplies, so we take
+                    // a similar approach as the NEON path.
+                    vec_t mul0 = vec_packus_16(acc0a, acc0b);
+                    vec_t mul1 = vec_packus_16(acc1a, acc1b);
 
-                vec_t low = wasm_u16x8_extmul_low_u8x16(mul0, mul1);
-                vec_t hi  = wasm_u16x8_extmul_high_u8x16(mul0, mul1);
+                    vec_t low = wasm_u16x8_extmul_low_u8x16(mul0, mul1);
+                    vec_t hi  = wasm_u16x8_extmul_high_u8x16(mul0, mul1);
 
-                // equivalent to vuzp2_u8
-                vec_t merged = wasm_i8x16_shuffle(low, hi, 1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21,
-                                                  23, 25, 27, 29, 31);
-                vec_t result = wasm_u8x16_shr(merged, 1);
+                    // equivalent to vuzp2_u8
+                    vec_t merged = wasm_i8x16_shuffle(low, hi, 1, 3, 5, 7, 9, 11, 13, 15, 17, 19,
+                                                      21, 23, 25, 27, 29, 31);
+                    vec_t result = wasm_u8x16_shr(merged, 1);
     #else
-                vec_t sum0a = vec_slli_16(vec_max_16(vec_min_16(acc0a, FtMax), Zero), shift);
-                vec_t sum0b = vec_slli_16(vec_max_16(vec_min_16(acc0b, FtMax), Zero), shift);
-                vec_t sum1a = vec_min_16(acc1a, FtMax);
-                vec_t sum1b = vec_min_16(acc1b, FtMax);
+                    vec_t sum0a = vec_slli_16(vec_max_16(vec_min_16(FtMax, acc0a), Zero), shift);
+                    vec_t sum0b = vec_slli_16(vec_max_16(vec_min_16(FtMax, acc0b), Zero), shift);
+                    vec_t sum1a = vec_min_16(FtMax, acc1a);
+                    vec_t sum1b = vec_min_16(FtMax, acc1b);
 
-                vec_t pa = vec_mulhi_16(sum0a, sum1a);
-                vec_t pb = vec_mulhi_16(sum0b, sum1b);
+                    vec_t pa = vec_mulhi_16(sum0a, sum1a);
+                    vec_t pb = vec_mulhi_16(sum0b, sum1b);
 
-                vec_t result = vec_packus_16(pa, pb);
+                    vec_t result = vec_packus_16(pa, pb);
     #endif
 
-                packed[k] = out[j + k] = result;
-            }
+                    packed[k] = out[k] = result;
+                }
 
-            cursor.record2(packed[0], packed[1]);
+    #if (USE_NEON >= 8)
+                cursor.record8(packed);
+    #else
+                cursor.record2(packed[0], packed[1]);
+    #endif
+                in0 += 2 * Step;
+                in1 += 2 * Step;
+                out += Step;
+            } while (out < end);
         }
 
-#elif defined(USE_RVV)
+#else
+
+        for (IndexType p = 0; p < 2; ++p)
+            transform_perspective(accumulation[p ? ~us : us], output, p, nnzInfo);
+
+#endif
+    }
+
+#if !defined(VECTOR)
+   private:
+    static void transform_perspective(const std::array<i16, HalfDimensions>&      accumulation,
+                                      OutputType*                                 output,
+                                      IndexType                                   perspective,
+                                      [[maybe_unused]] NNZInfo<OutputDimensions>& nnzInfo) {
+
+        const IndexType offset = (HalfDimensions / 2) * perspective;
+
+    #if defined(USE_RVV)
 
         usize       j  = 0;
         usize       VL = __riscv_vsetvlmax_e8m1();
@@ -399,7 +437,7 @@ class FeatureTransformer {
             nnzInfo.count += cnt;
         }
 
-#else
+    #else
 
         for (IndexType j = 0; j < HalfDimensions / 2; ++j)
         {
@@ -412,8 +450,9 @@ class FeatureTransformer {
             output[offset + j] = static_cast<OutputType>(unsigned(sum0 * sum1) / 512);
         }
 
-#endif
+    #endif
     }
+#endif
 
    public:
     alignas(CacheLineSize) BiasesArray biases;
@@ -421,7 +460,7 @@ class FeatureTransformer {
 
     // Rows of threats and pawn pairs are concatenated into one array to allow for a single index
     // to address either. The first row of a pawn pair is at index ThreatFeatureSet::Dimensions.
-    // Blocks of four rows are aligned for RowLists::turn().
+    // Blocks of four rows are aligned for RowLists::list_turned().
     static_assert(PairFeatureSet::IndexBase == ThreatFeatureSet::Dimensions);
     static_assert(ThreatFeatureSet::Dimensions % 4 == 0);
 

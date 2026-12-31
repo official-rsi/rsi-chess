@@ -21,19 +21,21 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <new>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 #include <filesystem>
 
 #define INCBIN_SILENCE_BITCODE_WARNING
 #include "../incbin/incbin.h"
 
-#include "../bitboard.h"
 #include "../evaluate.h"
 #include "../misc.h"
 #include "../position.h"
 #include "../types.h"
+#include "nnue_accumulator.h"
 #include "nnue_architecture.h"
 #include "nnue_common.h"
 #include "nnue_misc.h"
@@ -45,19 +47,70 @@
 //     const unsigned char        gEmbeddedNNUEData[];  // a pointer to the embedded data
 //     const unsigned char *const gEmbeddedNNUEEnd;     // a marker to the end
 //     const unsigned int         gEmbeddedNNUESize;    // the size of the embedded file
+// and the others the same with NNUE2 to NNUE8. The first one has to stay the first in the file:
+// universal/patch_x86_slice.sh looks for its first bytes, which are the same in most of the others.
 // Note that this does not work in Microsoft Visual Studio.
 #if !defined(UNIVERSAL_BINARY) && !defined(_MSC_VER) && !defined(NNUE_EMBEDDING_OFF)
 INCBIN(EmbeddedNNUE, EvalFileDefaultName);
+INCBIN(EmbeddedNNUE2, EvalFileDefaultName2);
+INCBIN(EmbeddedNNUE3, EvalFileDefaultName3);
+INCBIN(EmbeddedNNUE4, EvalFileDefaultName4);
+INCBIN(EmbeddedNNUE5, EvalFileDefaultName5);
+INCBIN(EmbeddedNNUE6, EvalFileDefaultName6);
+INCBIN(EmbeddedNNUE7, EvalFileDefaultName7);
+INCBIN(EmbeddedNNUE8, EvalFileDefaultName8);
 #elif defined(UNIVERSAL_BINARY_MACOS_X86_SLICE)
 // Determined at runtime, see universal/nnue_embed.cpp
 extern const unsigned char* const gEmbeddedNNUEData;
 extern const unsigned int         gEmbeddedNNUESize;
+const unsigned char               gEmbeddedNNUE2Data[1] = {0x0};
+const unsigned int                gEmbeddedNNUE2Size    = 0;
+const unsigned char               gEmbeddedNNUE3Data[1] = {0x0};
+const unsigned int                gEmbeddedNNUE3Size    = 0;
+const unsigned char               gEmbeddedNNUE4Data[1] = {0x0};
+const unsigned int                gEmbeddedNNUE4Size    = 0;
+const unsigned char               gEmbeddedNNUE5Data[1] = {0x0};
+const unsigned int                gEmbeddedNNUE5Size    = 0;
+const unsigned char               gEmbeddedNNUE6Data[1] = {0x0};
+const unsigned int                gEmbeddedNNUE6Size    = 0;
+const unsigned char               gEmbeddedNNUE7Data[1] = {0x0};
+const unsigned int                gEmbeddedNNUE7Size    = 0;
+const unsigned char               gEmbeddedNNUE8Data[1] = {0x0};
+const unsigned int                gEmbeddedNNUE8Size    = 0;
 #elif defined(UNIVERSAL_BINARY)
 extern const unsigned char gEmbeddedNNUEData[];
 extern const unsigned int  gEmbeddedNNUESize;
+extern const unsigned char gEmbeddedNNUE2Data[];
+extern const unsigned int  gEmbeddedNNUE2Size;
+extern const unsigned char gEmbeddedNNUE3Data[];
+extern const unsigned int  gEmbeddedNNUE3Size;
+extern const unsigned char gEmbeddedNNUE4Data[];
+extern const unsigned int  gEmbeddedNNUE4Size;
+extern const unsigned char gEmbeddedNNUE5Data[];
+extern const unsigned int  gEmbeddedNNUE5Size;
+extern const unsigned char gEmbeddedNNUE6Data[];
+extern const unsigned int  gEmbeddedNNUE6Size;
+extern const unsigned char gEmbeddedNNUE7Data[];
+extern const unsigned int  gEmbeddedNNUE7Size;
+extern const unsigned char gEmbeddedNNUE8Data[];
+extern const unsigned int  gEmbeddedNNUE8Size;
 #else
-const unsigned char gEmbeddedNNUEData[1] = {0x0};
-const unsigned int  gEmbeddedNNUESize    = 1;
+const unsigned char gEmbeddedNNUEData[1]  = {0x0};
+const unsigned int  gEmbeddedNNUESize     = 1;
+const unsigned char gEmbeddedNNUE2Data[1] = {0x0};
+const unsigned int  gEmbeddedNNUE2Size    = 1;
+const unsigned char gEmbeddedNNUE3Data[1] = {0x0};
+const unsigned int  gEmbeddedNNUE3Size    = 1;
+const unsigned char gEmbeddedNNUE4Data[1] = {0x0};
+const unsigned int  gEmbeddedNNUE4Size    = 1;
+const unsigned char gEmbeddedNNUE5Data[1] = {0x0};
+const unsigned int  gEmbeddedNNUE5Size    = 1;
+const unsigned char gEmbeddedNNUE6Data[1] = {0x0};
+const unsigned int  gEmbeddedNNUE6Size    = 1;
+const unsigned char gEmbeddedNNUE7Data[1] = {0x0};
+const unsigned int  gEmbeddedNNUE7Size    = 1;
+const unsigned char gEmbeddedNNUE8Data[1] = {0x0};
+const unsigned int  gEmbeddedNNUE8Size    = 1;
 #endif
 
 
@@ -83,7 +136,7 @@ bool read_parameters(std::istream& stream, T& reference) {
 void Network::export_embedded(const std::optional<fs::path>& filename) {
     if (has_embedded() && gEmbeddedNNUESize)
     {
-        const auto    actualFilename = filename.value_or(EvalFile::defaultName);
+        const auto    actualFilename = filename.value_or(EvalFileDefaultName);
         std::ofstream stream(actualFilename, std::ios::binary);
         stream.write(reinterpret_cast<const char*>(gEmbeddedNNUEData),
                      std::streamsize(gEmbeddedNNUESize));
@@ -109,8 +162,8 @@ void Network::load(const fs::path& rootDirectory, fs::path evalfilePath, EvalFil
     if (evalfilePath.empty())
         evalfilePath = evalFile.defaultName;
 
-    if (evalFile.current != evalfilePath && evalfilePath == evalFile.defaultName)
-        load_internal(evalFile);
+    if (evalFile.current != evalfilePath)
+        load_internal(evalfilePath, evalFile);
 
     for (const auto& directory : dirs)
         if (evalFile.current != evalfilePath)
@@ -121,41 +174,22 @@ void Network::load(const fs::path& rootDirectory, fs::path evalfilePath, EvalFil
 }
 
 int Network::layer_stack(const Position& pos) const {
-    const Color    stm    = pos.side_to_move();
-    const unsigned band   = (unsigned(pos.count<ALL_PIECES>()) - 1) / 4;
-    const int      queens = 2 * bool(pos.pieces(stm, QUEEN)) + bool(pos.pieces(~stm, QUEEN));
-
-    // Pawn layout: 0 if pawns stand on both board halves, 1 if on one half only, 2 if there are no pawns
-    constexpr Bitboard QueenSide = FileABB | FileBBB | FileCBB | FileDBB;
-    const Bitboard     pawns     = pos.pieces(PAWN);
-    const int          layout    = !(pawns & QueenSide) + !(pawns & ~QueenSide);
-
-    // Drop one officer per side. Any remaining bit means that side has at least two.
-    const auto extraOfficers = [&](Color c) {
-        const Bitboard officers = pos.pieces(c) & ~pos.pieces(PAWN, KING);
-        return officers & (officers - 1);
-    };
-    const bool many = extraOfficers(WHITE) | extraOfficers(BLACK);
-
-    return layerStackIndex[((band * 4 + queens) * 3 + layout) * 2 + many];
+    return layerStackIndex[2 * pos.net_stack() + bool(pos.pieces(ROOK))];
 }
 
 Value Network::evaluate(const Position&    pos,
                         AccumulatorStack&  accumulatorStack,
                         AccumulatorCaches& cache) const {
 
-    constexpr u64 alignment = CacheLineSize;
+    auto& [features, nnzInfo] = accumulatorStack.transformed;
 
-    alignas(alignment) TransformedFeatureType transformedFeatures[FeatureTransformer::BufferSize];
-
-    ASSERT_ALIGNED(transformedFeatures, alignment);
-
-    NNZInfo<L1> nnzInfo;
+    static_assert(sizeof(features) == FeatureTransformer::BufferSize);
+    new (&nnzInfo) NNZInfo<L1>;
 
     const int bucket = layer_stack(pos);
 
-    featureTransformer.transform(pos, accumulatorStack, cache, transformedFeatures, nnzInfo);
-    const auto positional = network[bucket].propagate(transformedFeatures, nnzInfo);
+    featureTransformer.transform(pos, accumulatorStack, cache, features, nnzInfo);
+    const auto positional = network[bucket].propagate(features, nnzInfo);
     return static_cast<Value>(positional);
 }
 
@@ -174,7 +208,8 @@ void Network::verify(const std::function<void(std::string_view)>& f,
               "Network evaluation parameters compatible with the engine must be available.";
             std::string msg2 =
               "The network file " + evalfilePath.string() + " was not loaded successfully.";
-            std::string msg3 = "The UCI option EvalFile might need to specify the full path, "
+            std::string msg3 = "The UCI option " + evalFile.option
+                             + " might need to specify the full path, "
                                "including the directory name, to the network file.";
             std::string msg4 = "The default net can be downloaded from: "
                                "https://tests.stockfishchess.org/api/nn/"
@@ -240,7 +275,8 @@ void Network::load_external(const fs::path& dir, const fs::path& evalfilePath, E
 }
 
 
-void Network::load_internal(EvalFile& evalFile) {
+// Loads one of the embedded networks if evalfilePath is the name of one
+void Network::load_internal(const fs::path& evalfilePath, EvalFile& evalFile) {
     // C++ way to prepare a buffer for a memory stream
     class MemoryBuffer: public std::basic_streambuf<char> {
        public:
@@ -252,13 +288,27 @@ void Network::load_internal(EvalFile& evalFile) {
         return;
 #endif
 
-    MemoryBuffer buffer(const_cast<char*>(reinterpret_cast<const char*>(gEmbeddedNNUEData)),
-                        usize(gEmbeddedNNUESize));
+    const std::tuple<const char*, const unsigned char*, unsigned int> embedded[] = {
+      {EvalFileDefaultName, gEmbeddedNNUEData, gEmbeddedNNUESize},
+      {EvalFileDefaultName2, gEmbeddedNNUE2Data, gEmbeddedNNUE2Size},
+      {EvalFileDefaultName3, gEmbeddedNNUE3Data, gEmbeddedNNUE3Size},
+      {EvalFileDefaultName4, gEmbeddedNNUE4Data, gEmbeddedNNUE4Size},
+      {EvalFileDefaultName5, gEmbeddedNNUE5Data, gEmbeddedNNUE5Size},
+      {EvalFileDefaultName6, gEmbeddedNNUE6Data, gEmbeddedNNUE6Size},
+      {EvalFileDefaultName7, gEmbeddedNNUE7Data, gEmbeddedNNUE7Size},
+      {EvalFileDefaultName8, gEmbeddedNNUE8Data, gEmbeddedNNUE8Size}};
 
-    std::istream stream(&buffer);
+    for (const auto& [name, data, size] : embedded)
+        if (evalfilePath == name)
+        {
+            MemoryBuffer buffer(const_cast<char*>(reinterpret_cast<const char*>(data)),
+                                usize(size));
+            std::istream stream(&buffer);
 
-    if (load(stream))
-        evalFile.current = evalFile.defaultName;
+            if (load(stream))
+                evalFile.current = evalfilePath;
+            return;
+        }
 }
 
 bool Network::load(std::istream& stream) {
@@ -310,15 +360,28 @@ bool Network::read_parameters(std::istream& stream) {
         return false;
     if (hashValue != Network::hash)
         return false;
-    if (read_little_endian<u32>(stream) != LayerStackTableHash
-        || read_little_endian<u32>(stream) != RawLayerStacks)
+    if (read_little_endian<u32>(stream) != LayerStackTableHash)
         return false;
+
+    // An older network has half as many entries: the same layer stack with and without rooks
+    const IndexType entries = read_little_endian<u32>(stream);
+    if (entries != RawLayerStacks && entries != RawLayerStacks / 2)
+        return false;
+    const IndexType step = RawLayerStacks / entries;
+
     storedLayerStacks = read_little_endian<u32>(stream);
     if (storedLayerStacks == 0 || storedLayerStacks > LayerStacks)
         return false;
-    for (u16& f : layerStackFallback)
-        if ((f = read_little_endian<u16>(stream)) >= RawLayerStacks)
+    for (IndexType s = 0; s < RawLayerStacks; ++s)
+    {
+        if (s % step == 0)
+            layerStackFallback[s] = u16(step * read_little_endian<u16>(stream));
+        else
+            layerStackFallback[s] = layerStackFallback[s - 1];
+
+        if (layerStackFallback[s] >= RawLayerStacks)
             return false;
+    }
     IndexType stored = 0;
     for (IndexType s = 0; s < RawLayerStacks; ++s)
         if (layerStackFallback[s] == s)

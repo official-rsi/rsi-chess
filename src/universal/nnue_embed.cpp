@@ -83,4 +83,81 @@ const unsigned int padding = 1;  // trailing NUL byte
     #endif
 extern const unsigned int gEmbeddedNNUESize = sizeof(gEmbeddedNNUEData) - padding;
 
+extern const unsigned char gEmbeddedNNUE2Data[] =
+    #ifdef __has_embed
+  {
+        #embed EvalFileDefaultName2
+};
+    #else
+        #include "network_dump2.inc"
+  ;
+    #endif
+extern const unsigned int gEmbeddedNNUE2Size = sizeof(gEmbeddedNNUE2Data) - padding;
+
+extern const unsigned char gEmbeddedNNUE3Data[] =
+    #ifdef __has_embed
+  {
+        #embed EvalFileDefaultName3
+};
+    #else
+        #include "network_dump3.inc"
+  ;
+    #endif
+extern const unsigned int gEmbeddedNNUE3Size = sizeof(gEmbeddedNNUE3Data) - padding;
+
+extern const unsigned char gEmbeddedNNUE4Data[] =
+    #ifdef __has_embed
+  {
+        #embed EvalFileDefaultName4
+};
+    #else
+        #include "network_dump4.inc"
+  ;
+    #endif
+extern const unsigned int gEmbeddedNNUE4Size = sizeof(gEmbeddedNNUE4Data) - padding;
+
+extern const unsigned char gEmbeddedNNUE5Data[] =
+    #ifdef __has_embed
+  {
+        #embed EvalFileDefaultName5
+};
+    #else
+        #include "network_dump5.inc"
+  ;
+    #endif
+extern const unsigned int gEmbeddedNNUE5Size = sizeof(gEmbeddedNNUE5Data) - padding;
+
+extern const unsigned char gEmbeddedNNUE6Data[] =
+    #ifdef __has_embed
+  {
+        #embed EvalFileDefaultName6
+};
+    #else
+        #include "network_dump6.inc"
+  ;
+    #endif
+extern const unsigned int gEmbeddedNNUE6Size = sizeof(gEmbeddedNNUE6Data) - padding;
+
+extern const unsigned char gEmbeddedNNUE7Data[] =
+    #ifdef __has_embed
+  {
+        #embed EvalFileDefaultName7
+};
+    #else
+        #include "network_dump7.inc"
+  ;
+    #endif
+extern const unsigned int gEmbeddedNNUE7Size = sizeof(gEmbeddedNNUE7Data) - padding;
+
+extern const unsigned char gEmbeddedNNUE8Data[] =
+    #ifdef __has_embed
+  {
+        #embed EvalFileDefaultName8
+};
+    #else
+        #include "network_dump8.inc"
+  ;
+    #endif
+extern const unsigned int gEmbeddedNNUE8Size = sizeof(gEmbeddedNNUE8Data) - padding;
+
 #endif

@@ -119,7 +119,11 @@ void Thread::run_custom_job(std::function<void()> f) {
     cv.notify_one();
 }
 
-void Thread::ensure_network_replicated() { worker->ensure_network_replicated(); }
+void Thread::ensure_network_replicated() {
+    // On the thread itself, because which copy is the nearest depends on where it runs
+    run_custom_job([this]() { worker->ensure_network_replicated(); });
+    wait_for_search_finished();
+}
 
 // Thread gets parked here, blocked on the condition variable
 // when the thread has no work to do.
@@ -201,13 +205,27 @@ void ThreadPool::set(const NumaConfig&                           numaConfig,
             for (usize i = 0; i < boundThreadToNumaNode.size(); ++i)
                 counts[boundThreadToNumaNode[i]]++;
 
+        // Threads that are not bound share the histories of moves with those on the same L3 cache,
+        // as it takes long to fetch what threads on another one have written. If there are more than
+        // two caches, each half of them has a set: smaller groups learn too little from each other.
+        caches.reset();
+        if (!doBindThreads && requested > 1)
+            if (auto l3 = NumaConfig::from_system(L3DomainsPolicy{}); l3.num_numa_nodes() > 1)
+                caches = std::move(l3);
+
+        historySets = caches ? 2 : 1;
+
         sharedState.sharedHistories.clear();
         for (auto pair : counts)
         {
             NumaIndex numaIndex = pair.first;
             u64       count     = pair.second;
+            u64       perSet    = (count + historySets - 1) / historySets;
             auto      f         = [&]() {
-                sharedState.sharedHistories.try_emplace(numaIndex, next_power_of_two(count));
+                for (usize set = 0; set < historySets; ++set)
+                    sharedState.sharedHistories.try_emplace(numaIndex + set,
+                                                                         next_power_of_two(perSet),
+                                                            set ? 1 : next_power_of_two(count));
             };
             if (doBindThreads)
                 numaConfig.execute_on_numa_node(numaIndex, f);
@@ -228,10 +246,8 @@ void ThreadPool::set(const NumaConfig&                           numaConfig,
                 auto manager =
                   threadId == 0 ? std::make_unique<Search::SearchManager>(updateContext) : nullptr;
 
-                // When not binding threads we want to force all access to happen
-                // from the same NUMA node, because in case of NUMA replicated memory
-                // accesses we don't want to trash cache in case the threads get scheduled
-                // on the same NUMA node.
+                // When not binding threads we do not know where they will run. They all get
+                // the first node here, and look for the nearest copy of the network later.
                 auto binder = doBindThreads ? OptionalThreadToNumaNodeBinder(numaConfig, numaId)
                                                        : OptionalThreadToNumaNodeBinder(numaId);
 
@@ -294,6 +310,11 @@ void ThreadPool::start_thinking(const OptionsMap&  options,
 
     increaseDepth = true;
 
+    // Every second move of a game begins in the middle of the turn, so that short searches show
+    // the other nets, too
+    netOffset  = pos.game_ply() / 2 % 2 * (std::size(Eval::NetOfSlice) / 2) * Eval::NetSlice;
+    currentNet = Eval::uses_other_nets(threads.size()) ? Eval::net_at(netOffset) : 0;
+
     Search::RootMoves rootMoves;
 
     for (const auto& uciMove : limits.searchmoves)
@@ -315,7 +336,7 @@ void ThreadPool::start_thinking(const OptionsMap&  options,
         th->run_custom_job([&]() {
             th->worker->limits = limits;
             th->worker->nodes = th->worker->tbHits = th->worker->bestMoveChanges = 0;
-            th->worker->nmpMinPly                                                = 0;
+            th->worker->bestMoveNow                                              = Move::none();
             th->worker->rootDepth                                                = 0;
             th->worker->rootMoves                                                = rootMoves;
             th->worker->rootPos.set(pos.fen(), pos.is_chess960());

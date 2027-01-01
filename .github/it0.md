@@ -16,7 +16,7 @@ Stockfish [`081a29c1`](https://github.com/official-stockfish/Stockfish/commit/08
 
 By our estimate about 9 of the 17.8 Elo come from speed and 3 from the four networks.
 
-## Where every patch stands (31 December 2026)
+## Where every patch stands (1 January 2027)
 
 **In Stockfish:**
 
@@ -35,7 +35,6 @@ By our estimate about 9 of the 17.8 Elo come from speed and 3 from the four netw
 
 | Patch | What | Measured (95 %) | State |
 | --- | --- | --- | --- |
-| [it0-patch1](https://github.com/official-rsi/rsi-chess/compare/stockfish-main...it0-patch1) | Four networks in turn from four threads on | +3.7 ± 1.5 Elo with 8 threads | **[Proposed](https://github.com/official-rsi/rsi-chess/pull/3)**, on today's master |
 | [it0-patch4](https://github.com/official-rsi/rsi-chess/compare/stockfish-main...it0-patch4) | AVX2 without VNNI: fewer multiplications in the first layer | +3.5 ± 0.9 % on Intel, +0.5 to +1.5 % on AMD Zen 1 to 3 | **[Proposed](https://github.com/official-rsi/rsi-chess/pull/2)**, on today's master |
 | [it0-patch15](https://github.com/official-rsi/rsi-chess/compare/stockfish-main...it0-patch15) | Correction histories learn from a best capture that loses material (Viridithas) | +2.0 ± 1.5 Elo with 8 threads | Next in line, fits |
 | [it0-patch3](https://github.com/official-rsi/rsi-chess/compare/stockfish-main...it0-patch3) | Quiet moves picked by key, not sorted | +1.3 ± 0.3 % on Fishtest's mix of machines | Has to be adapted to the newest move picker |
@@ -63,4 +62,5 @@ By our estimate about 9 of the 17.8 Elo come from speed and 3 from the four netw
 
 | Patch | What | Why |
 | --- | --- | --- |
+| [it0-patch1](https://github.com/official-rsi/rsi-chess/compare/stockfish-main...it0-patch1) | Four networks in turn from four threads on, +3.7 ± 1.5 Elo with 8 threads | Stockfish keeps to one network. The program would grow by 414 MB |
 | [it0-patch27](https://github.com/official-rsi/rsi-chess/compare/stockfish-main...it0-patch27) | Hindsight: the ply given back grows with the reduction before (CoderProandTester) | Failed [LTC](https://tests.stockfishchess.org/tests/view/6b1eac8d9d928429d7ec5915) |

@@ -16,13 +16,13 @@ All 212,500 games are on [Hugging Face](https://huggingface.co/datasets/Viren6/S
 
 ## Pick one of these three
 
-*Round 1, 31 December 2026.* Each patch stands completely alone: one commit on [today's Stockfish master](https://github.com/official-stockfish/Stockfish/commit/69c51ed57190ebea7076a33e1caa447cf8fcb9bf), in a draft pull request of its own.
+*Round 2, 1 January 2027.* Each patch stands completely alone: one commit on [Stockfish master](https://github.com/official-stockfish/Stockfish), in a draft pull request of its own.
 
 | Patch | What it does | What speaks for it (95 %) | Size | To know before |
 | --- | --- | --- | --- | --- |
 | **[#1 Half as many quiet moves far beyond the iteration](https://github.com/official-rsi/rsi-chess/pull/1)** | Search: fewer late quiet moves in lines that are already far beyond the depth of the iteration | **+1.8 ± 0.8 Elo** in our games at VVLTC | +3 −2 | The best of 49 readings, so expect less |
 | **[#2 AVX2 without VNNI: fewer multiplications in the first layer](https://github.com/official-rsi/rsi-chess/pull/2)** | Speed, same bench: 20 multiplications instead of 32. About 40 % of Fishtest's games are played by such builds | **+3.5 ± 0.9 %** on Intel Cascade Lake, +1.5 ± 0.6 % on AMD Zen 1 and 2, +0.5 ± 0.4 % on Zen 3 | +163 −6 | A shorter patch for the same loop has passed STC, only one can go in |
-| **[#3 Four networks take turns from four threads on](https://github.com/official-rsi/rsi-chess/pull/3)** | Three more public networks play from four threads on. Fewer threads play as before | **+3.7 ± 1.5 Elo** in our games at 20+0.2 with 8 threads | +292 −84 | The program grows by 414 MB |
+| **[#4 No null move in front of a singular search](https://github.com/official-rsi/rsi-chess/pull/4)** | Search: where the hash move is about to be tested for singularity, that search says more about the node than a null move. An idea of Reckless | **+0.9 ± 0.7 Elo** in our games at VVLTC | +4 | The fifth of 49 readings |
 
 **One line in the pull request is enough:**
 
@@ -30,7 +30,7 @@ All 212,500 games are on [Hugging Face](https://huggingface.co/datasets/Viren6/S
 - **Reject it:** close it and say why. The next patch takes its place.
 - **None of the three:** say so in any of them, with a word on what you would rather see, and three others come.
 
-**Next in line:** [the move count of a node survives its singular search](https://github.com/official-rsi/rsi-chess/commit/3c5e0a166b67b3a05284186f173dfc8a518206b3) (a fix of one line), [shallow pruning waits two plies longer in long lines](https://github.com/official-rsi/rsi-chess/commit/1024700f3da90f3b1d8471dbe916aae10d7aef7f), [quiescence searches a quiet hash move](https://github.com/official-rsi/rsi-chess/commit/d5659277e3d9b9344117096f560203b398c5f01d), [correction histories learn from a best capture that loses material](https://github.com/official-rsi/rsi-chess/compare/stockfish-main...it0-patch15).
+**Next in line:** [the singular search is two plies less deep in shorter lines](https://github.com/official-rsi/rsi-chess/commit/ce2534cf0237bc121d0aa1004a03ed53e042c301), [a hash move below the depth of the singular search goes a ply deeper](https://github.com/official-rsi/rsi-chess/commit/c552c8d2a315ef8a87eaaa77c4a556f0c51d3b10), [quiescence searches a quiet hash move](https://github.com/official-rsi/rsi-chess/commit/d5659277e3d9b9344117096f560203b398c5f01d), [correction histories learn from a best capture that loses material](https://github.com/official-rsi/rsi-chess/compare/stockfish-main...it0-patch15).
 
 ## In Stockfish already
 
@@ -39,4 +39,4 @@ All 212,500 games are on [Hugging Face](https://huggingface.co/datasets/Viren6/S
 ## More
 
 - [Contributing guidelines](CONTRIBUTING.md): the branches, and how a patch becomes a pull request to Stockfish.
-- `main` is Stockfish master of 31 December 2026 plus one commit with everything the loop has found. It is there to be read and measured as a whole, not to be merged.
+- `main` is Stockfish master of 31 December 2026 plus one commit with everything the loop has found. It is there to be read and measured as a whole, not to be merged. It plays with several networks in turn, which is not proposed: Stockfish keeps to one.

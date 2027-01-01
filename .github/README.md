@@ -38,5 +38,6 @@ All 212,500 games are on [Hugging Face](https://huggingface.co/datasets/Viren6/S
 
 ## More
 
+- **The networks' side of the loop:** [the trainer](https://github.com/official-rsi/rsi-chess-trainer), [the labeller](https://github.com/official-rsi/rsi-chess-labeller) and [the training configs](https://github.com/official-rsi/rsi-chess-trainer-config), each with three single changes to pick from.
 - [Contributing guidelines](CONTRIBUTING.md): the branches, and how a patch becomes a pull request to Stockfish.
 - `main` is Stockfish master of 31 December 2026 plus one commit with everything the loop has found. It is there to be read and measured as a whole, not to be merged. It plays with several networks in turn, which is not proposed: Stockfish keeps to one.

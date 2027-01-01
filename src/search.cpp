@@ -1116,8 +1116,12 @@ Value Search::Worker::search(
     }
 
     // Step 10. Null move search with verification search
+    // Not where the hash move is about to be tested for singularity
     if (cutNode
         && ss->staticEval + 50 * ss->priorNMPFailHigh >= beta - 14 * depth - 46 * improving + 368
+        && !(ttData.move && depth >= 6 + ss->ttPv && is_valid(ttData.value)
+             && !is_decisive(ttData.value) && (ttData.bound & BOUND_LOWER)
+             && ttData.depth >= depth - 3)
         && !excludedMove && pos.non_pawn_material(us) && ss->ply >= nmpMinPly && beta >= -2028)
     {
         assert((ss - 1)->currentMove != Move::null());
